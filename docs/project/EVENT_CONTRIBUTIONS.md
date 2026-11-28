@@ -1,16 +1,16 @@
-# Contribution chronology and event-work ledger
+# Engineering contribution chronology
 
-Prepared 29 October 2026. Organizer approval of the continued project is settled. This ledger preserves the chronology; it does not re-open eligibility or turn earlier work into newly authored event work.
+This dated record traces VerifForge engineering milestones and the evidence behind them. Follow the [upgrade roadmap](UPGRADE_ROADMAP.md) for current status.
 
 Refreshed 30 October 2026 MYT from evidence through 05:18 MYT (29 October, 21:18 UTC). Execution dates remain those of the original receipts; documentation written after midnight does not redetermine authorship or run dates.
 
-The [implementation gameplan](IMPLEMENTATION_GAMEPLAN.md) and [support matrix](SUPPORT_MATRIX.md) distinguish earlier foundations from event-period additions. Git author/committer dates, delivery/execution receipts and first-visible source inventories are different evidence. A commit date alone does not prove when code was authored, and an untracked file on 29 October is not automatically new that day.
+The [implementation gameplan](IMPLEMENTATION_GAMEPLAN.md) and [support matrix](SUPPORT_MATRIX.md) distinguish earlier foundations from later additions. Git author/committer dates, delivery/execution receipts and first-visible source inventories are different evidence. A commit date alone does not prove when code was authored, and an untracked file on 29 October is not automatically new that day.
 
 ## Earlier foundation, verified 24 October
 
 | Existing contribution | Evidence basis | Permitted description |
 |---|---|---|
-| Typed bounded FIFO contracts, independent checker and deterministic runner/replay | Earlier source history plus locally retained real-tool acceptance | Pre-event foundation reused by the current project |
+| Typed bounded FIFO contracts, independent checker and deterministic runner/replay | Earlier source history plus locally retained real-tool acceptance | Foundation reused by the current project |
 | Durable FIFO API, local PostgreSQL/Valkey/RQ and selected evidence replay/export | Earlier commits and exact-image runtime receipts | Existing scoped engineering evidence; not a new live Meta investigation |
 | Evidence reduction/export and curated candidate validation | Locally retained 24 Oct simulator workflow | Prepared-variant correction checks, not model-generated patch discovery |
 | Arithmetic, registry, planner, AXI, UI and recovery work delivered or prepared on 24 Oct | Dated receipts and source inventory, including uncommitted work | Earlier implementation/preparation, with source versus live scope stated individually |
@@ -18,7 +18,7 @@ The [implementation gameplan](IMPLEMENTATION_GAMEPLAN.md) and [support matrix](S
 
 The 29 October audit found 48 modified/untracked source paths beyond that baseline before adding planning documents. Their preserved inventory establishes existence at inspection, not new authorship on resume. Several already have 24 October receipts. Keep these classified as earlier or provenance-to-be-resolved until actual history supports a narrower date.
 
-## Event-period additions: record only completed work
+## Later implementation and evidence
 
 | Work package | Intended addition after resume | Actual status at this handoff | Required ledger evidence |
 |---|---|---|---|
@@ -31,7 +31,7 @@ The 29 October audit found 48 modified/untracked source paths beyond that baseli
 | U7 | KiCad checks and exact-part mapping | Actual configured 26 ERC/26 DRC original → zero reported findings for separate corrected candidate accepted. Qualified public source/evidence/provenance slice merged PR #50 | Four ERC/five DRC ignored checks unchanged; publication is not another native run or exact-part/physical/electrical acceptance |
 | U8 | Cross-domain system relationships | Native bridge source fixes independently accepted; actual graph comparisons/candidate remain inconclusive/no demonstrated improvement | Authenticated review identities, independent artifact authority and affected-tool reruns still needed |
 | U9 | Family/domain-aware workbench | PR #44 native admission, #45 planner UI, #47 typed views and #48 importer source merged. Native r1 verified two admissions/301 artifacts/zero execution; API startup failed and r2 timed out | Actual API/browser/refresh/error/candidate flow remains open; source tests and admission records are not operational acceptance |
-| U10 | Evaluation and submission preparation | RISC-V/firmware and accepted AXI raw subsets reviewed; AXI publication PR #52 merged after CI. Demo/ledger refreshed without changing the 180-second script | Source curation/audits are not additional native executions; no comparative benchmark, video or submission; final roles/media/release gates pending |
+| U10 | Evaluation and evidence preparation | RISC-V/firmware and accepted AXI raw subsets reviewed; AXI publication PR #52 merged after CI. Demo/ledger refreshed without changing the 180-second script | Source curation/audits are not additional native executions; comparative benchmarking and release qualification remained open |
 | U11 | Specialist stretch | Conditional, not started/claimed here | Separate assignment and executed scope after core gates |
 
 This is a dated handoff snapshot. Future rows must replace intended-status text only after real delivery review, not when a worker is merely assigned.
@@ -58,7 +58,7 @@ Source milestones are distinct: [PR #44](https://github.com/desanv01/VerifForge/
 
 The preceding dated entries retain their historical status and do not describe the latest live-model outcome. Actual 4 November operations now support the [scoped Meta/FIFO feedback record](../evidence/planner/2026-11-05/README.md): model proposal, hosted 17-cycle FIFO execution, independent checked/persisted feedback, then a separately authorized actual 13-cycle proposal that was not executed. The first experiment passed its supplied stimulus; no new defect discovery or model-generated repair is claimed. The original expired round was cancelled/not_invoked, with its deadline unchanged.
 
-[PR82](https://github.com/desanv01/VerifForge/pull/82) published the reconciled evidence summary and legacy-projection source; [PR83](https://github.com/desanv01/VerifForge/pull/83) published opt-in separate KiCad stream capture and portable fake-API regressions. Exact-head CI passed for each. These are source/publication checkpoints, not additional native exports, browser qualification or proof that all repository code was authored during the event. Earlier foundation and upstream work keep their attribution. Confirmed submission identity: team SkyNet, project VerifForge, solo contributor Desan Vasu, Indie track. The authorized first-party code license is [AGPL-3.0-only](../../LICENSE); upstream notices remain unchanged. Final media and portal confirmation still require their own records; contact details belong in the private form.
+[PR82](https://github.com/desanv01/VerifForge/pull/82) published the reconciled evidence summary and legacy-projection source; [PR83](https://github.com/desanv01/VerifForge/pull/83) published opt-in separate KiCad stream capture and portable fake-API regressions. Exact-head CI passed for each. These source milestones preserve prior engineering evidence and upstream attribution. Current native and browser gates are tracked on the successor roadmap. The first-party license is [AGPL-3.0-only](../../LICENSE).
 
 ## Entry format for the final ledger
 
@@ -66,10 +66,4 @@ For each addition record: human contributor/role as confirmed by the human; task
 
 Distinguish implementation labor from runtime execution. AI-assisted coding/tooling does not establish product use of a Meta model. Record the actual development assistance where relevant and separately record the actual Meta model/provider used by the application. Never attribute a public CPU, simulator, ISA reference, CAD tool, component datasheet or third-party model to VerifForge authorship.
 
-## Submission wording boundary
-
-Accurate current wording: “We continued our earlier local verification foundation. During the event we added [completed, dated additions with links], and demonstrated [specific newly executed evidence].” The brackets are fields to complete, not accomplishments already established. Do not claim all 48 dirty paths, all repo code, or all historical tests were authored/run during the event.
-
-A model-generated repair requires stored proposal/diff provenance. Historical curated candidate selection must remain labeled curated even if replayed during the event. An imported report remains an import even when newly displayed in the UI.
-
-Use [PROVENANCE.md](PROVENANCE.md) for upstream attribution and [EVALUATION.md](EVALUATION.md) for evidence tiers. No commit, publication, source-history rewrite or submission was performed to prepare this ledger.
+Use [provenance](PROVENANCE.md) for upstream attribution and [evaluation](EVALUATION.md) for evidence tiers.

@@ -1,6 +1,6 @@
 # Actual support and open acceptance gates
 
-Updated 5 November 2026 MYT. The [implementation gameplan](IMPLEMENTATION_GAMEPLAN.md) retains sequences 1–6. Import, Execute and Repair are separate gates; source and UI presence do not establish live acceptance.
+The tables summarize retained engineering evidence, primarily through 5 November 2026 MYT. See the [upgrade roadmap](UPGRADE_ROADMAP.md) for successor progress. Import, Execute and Repair are separate gates; source and UI presence do not establish live acceptance.
 
 | Sequence / supported configuration | Import / inspect | Execute | Repair / validation | Next gate |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@ Clean ERC/DRC is not electrical correctness. Carrier cable relation is reviewed 
 | GitHub | Source through [PR81](https://github.com/desanv01/VerifForge/pull/81) merged at `4d0c539b944c3bc38cad86078db30f49ef39a64a`; earlier history preserved | [PR81 exact-head CI41784213837](https://github.com/desanv01/VerifForge/actions/runs/41784213837) passed selected checks; web/native smoke skipped. Actual FIFO feedback has its own execution evidence; source CI does not close browser/recovery acceptance |
 | Evaluation/demo | Existing records/journal/storage plus reviewed family harness -> collection/export/reproduction integration; nine-case corpus/profile and optional context-audit identities preserved, legacy FIFO retained | Family ground truth remains unresolved; private offline validation is not scoring or clean native reproduction. Broader application transport/recovery, calibrated comparative results and release reproduction/video/submission remain open; scoped actual Meta feedback is accepted separately |
 
-Sequence7 is stretch after primary acceptance and submission-critical work; sequence8 deferred. Organizer approval is settled. Deadline: **5 November2026,10:00AM MYT**. Public source publication is authorized; application deployment and final external submission remain separate actions.
+Sequence 7 covers stretch work after primary acceptance. Sequence 8 covers later software and desktop adapters.
 
 Private coordination, credentials, local databases and unrestricted evidence are excluded from public commits. Scoped test counts overlap and must not be summed into a fabricated project total.
 

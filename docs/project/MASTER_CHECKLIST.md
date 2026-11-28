@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Current implementation status, 3 November 2026: **Phase A source implementation is complete**, including focused independent reviews and source integration. PR72 repaired fresh admission policy, PR73 supplied the native KiCad backend, PR74 integrated the evaluation/workbench/Vivado/cross-domain batch, and [PR75](https://github.com/desanv01/VerifForge/pull/75) completed the native candidate API, durable dispatch, trusted resolver, schema admission and UI. PR75 merged at `41c62dd` after [CI41651046524](https://github.com/desanv01/VerifForge/actions/runs/41651046524) passed on `c96a107`. The separately preserved schema15 cold-restore implementation and host binding passed focused source review; this does not mean a database was migrated or restored.
+Historical implementation status, 3 November 2026: **Phase A source implementation is complete**, including focused independent reviews and source integration. PR72 repaired fresh admission policy, PR73 supplied the native KiCad backend, PR74 integrated the evaluation/workbench/Vivado/cross-domain batch, and [PR75](https://github.com/desanv01/VerifForge/pull/75) completed the native candidate API, durable dispatch, trusted resolver, schema admission and UI. PR75 merged at `41c62dd` after [CI41651046524](https://github.com/desanv01/VerifForge/actions/runs/41651046524) passed on `c96a107`. The separately preserved schema15 cold-restore implementation and host binding passed focused source review; this does not mean a database was migrated or restored.
 
 | Phase A packet | Implementation outcome |
 |---|---|
@@ -18,9 +18,7 @@ Current implementation status, 3 November 2026: **Phase A source implementation 
 
 Implementation-first integration update, 1 November 2026: PR67 evaluation source and PR68 EDA source merged with exact CI; connected API/workbench PR69 merged after exact CI. Durable family repair service/worker source and additive schema/API wiring have focused temporary-SQLite/HTTP checks; actual PostgreSQL/native/browser acceptance remains open. See [implementation delivery](IMPLEMENTATION_DELIVERY.md) and [repair execution](REPAIR_EXECUTION.md). Existing accepted runs and historical gates below are preserved.
 
-> Direct human resume on 1 November 2026 at 09:44 MYT supersedes the 31 October 22:44 MYT pause. Implementation and the existing coordinator schedule are running; worker scopes and operational reservations remain controlled by canonical state.
-
-Updated 1 November 2026 after direct human resume. Implementation is RUNNING and the existing five-minute coordinator heartbeat is ACTIVE. The user-imposed five-percent weekly reserve and its automatic pause rule have been removed; actual platform limits, manual controls, resource ownership and acceptance holds remain. The October29 UPDATED_GAMEPLAN and HANDOFF govern expanded direction; private canonical records govern live controls/ownership. Existing deliveries remain accepted only within their recorded scope. Organizer approval is settled by direct human confirmation. Deadline: 5 November 2026, 10:00 AM MYT.
+The dated entries below are historical. Current phases and acceptance gates are tracked in the [VerifForge Next upgrade roadmap](UPGRADE_ROADMAP.md).
 
 The gameplan defines intended release scope. Source and mocked tests do not establish live tool/model execution. Counts overlap and must not be added into a project total.
 
@@ -85,7 +83,7 @@ Current [support matrix](SUPPORT_MATRIX.md) separates Import / Execute / Repair 
 | U8 | Manifest/native bridge source accepted; recorded graphs remain inconclusive; independent system evidence pending |
 | U9 | Three actual inert Windows containment cases and bounded isolated native API import/readback independently accepted; approved responsive light/dark source merged PR60 after independent review and web CI; actual browser and application candidate flows remain open |
 | U10 | Curated evidence published; append-only evaluation records and runtime-test correction merged in PR58 after CI; bounded FIFO strategy harness and shared ledger/storage interfaces independently reviewed and merged PR62; runtime/transport/recovery, comparative results, release reproduction and video remain open |
-| U11 | Analog/ASIC stretch after primary scope and submission-critical gates |
+| U11 | Analog/ASIC stretch after primary qualification |
 
 ## Earlier foundation milestones
 
@@ -116,7 +114,7 @@ Current [support matrix](SUPPORT_MATRIX.md) separates Import / Execute / Repair 
 | VF-091 | P0 | CI/publication preparation / RTL, main | SOURCE REVIEWED | Corrected hosted run40053589790 passed Python/web/real FIFO smoke; PR8 merged at9163187 |
 | VF-092 | P0 | GitHub delivery / main, review | FIRST INTEGRATION ACCEPTED | PR8 merged and issue1 closed; remaining focused integrations/CI/issues continue |
 | VF-090 | P1 | Clean setup/docs/local demo / main, workers | NOT_STARTED | Fresh install/replay, exact identities, limitations and labeled recorded fallback |
-| VF-093 | P1 | Submission / main | NOT_STARTED | Organizer approval settled; prepare actual deliverables/links and honest provenance; final external submission/deployment separate |
+| VF-093 | P1 | Historical delivery preparation | HISTORICAL | See the current [release qualification checklist](SUBMISSION_CHECKLIST.md) |
 
 ## Evidence limits and operating rules
 
