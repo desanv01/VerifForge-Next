@@ -1,10 +1,6 @@
-# VerifForge demo and evidence
+# VerifForge Next recorded evidence
 
-**[Watch the three-minute video →](https://youtu.be/9nSpILaVUCE)**
-
-Meta Global AI Developer Hackathon 2026 · Push the Frontier · Indie Developer Track · Team SkyNet / Desan Vasu.
-
-The narrated film uses authored graphics to inspect retained engineering evidence. It presents two distinct configurations, with the model's proposal, tool execution and independent verdict kept separate.
+A recorded engineering walkthrough covers two distinct configurations. Its graphics illustrate retained results and separate the model proposal, tool execution and independent verdict.
 
 | Video chapter | What to look for | Evidence |
 | --- | --- | --- |
@@ -25,10 +21,8 @@ A separate curated firmware header writes STATUS to `0x40000008` instead of `0x4
 
 These are seeded simulation cases, not physical hardware or an upstream defect discovered by Meta. [Candidate diff](../evidence/firmware/2026-10-30/candidate/candidate.diff) · [Identity manifest](../evidence/firmware/2026-10-30/identity-manifest.json)
 
-## Event work and reused foundation
+## Evidence scope and provenance
 
-Our event-period contribution is the integration behind these recorded Meta/FIFO feedback and firmware/MMIO check/replay paths, demonstrated on 4 November and 30 October. The earlier deterministic FIFO/platform foundation predates the event. PicoRV32 and execution tools remain upstream work. The [contribution ledger](EVENT_CONTRIBUTIONS.md) records dated source and execution milestones separately; operation dates alone do not establish source authorship.
-
-Team **SkyNet**, project **VerifForge**, sole entrant **Desan Vasu**. Original first-party code is [AGPL-3.0-only](../../LICENSE); third-party notices remain intact. The [support matrix](SUPPORT_MATRIX.md) gives exact supported configurations and application/recovery/reproduction boundaries. The film does not claim a qualified live workbench, arbitrary-project support, accepted KiCad exports, physical hardware or a completed 144-coordinate evaluation.
+The [engineering chronology](EVENT_CONTRIBUTIONS.md) records the earlier FIFO foundation and later dated evidence. PicoRV32 and execution tools remain upstream work. The [support matrix](SUPPORT_MATRIX.md) gives exact supported configurations and outstanding qualification gates.
 
 [Frame provenance](../assets/demo/README.md) · [Local setup](LOCAL_RUNTIME.md) · [Documentation index](README.md) · [Project home](../../README.md)

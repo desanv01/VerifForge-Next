@@ -1,8 +1,30 @@
 # VerifForge Next upgrade roadmap
 
-VerifForge Next develops the local engineering investigation workbench from the [submitted VerifForge source](https://github.com/desanv01/VerifForge/tree/5453a5759af8d3529f2226ca9880f46eac618c18). The original repository contains the hackathon evidence and contribution record.
+Engineering snapshot as of **28 November 2026 (Malaysia time)**. VerifForge Next continues the local engineering investigation workbench from the [original VerifForge revision](https://github.com/desanv01/VerifForge/tree/5453a5759af8d3529f2226ca9880f46eac618c18).
 
 The first integration target is one supported current path from an exact design and requirement through a real experiment, independent verdict, replay, checked candidate, and workbench readback. Implementation, import, execution and repair each have distinct evidence. Historical demonstrations retain their original scope.
+
+## Phase status
+
+| Phase | Recorded progress and next gate |
+| --- | --- |
+| N0 · Successor baseline | Successor issue tracking and roadmap established. [PR13](https://github.com/desanv01/VerifForge-Next/pull/13) landed scoped KiCad lock handling. [PR14](https://github.com/desanv01/VerifForge-Next/pull/14) pinned seven evidence inputs to LF. |
+| N1 · Preservation and restore | Preparation retained. Verify original writer exclusion and cold data boundaries, then qualify an isolated restore using the exact registry and schema. |
+| N2 · Trusted runtime | Launcher and isolated configuration prepared. Qualify trusted process startup, durable attempts, current schema and real RQ/Redis settlement. |
+| N3 · Planner feedback | One retained native FIFO experiment used a model proposal and independent checker, followed by a checked-feedback request whose proposed experiment remains unexecuted. Current runtime, cancellation and recovery remain open. |
+| N4 · Workbench and evidence | [PR15](https://github.com/desanv01/VerifForge-Next/pull/15) passed review and CI at the snapshot. Require real isolated API/browser, exact imports, replay, downloads and candidate readback. |
+| N5 · RTL repair | A curated arithmetic witness and suite were prepared offline. Qualify a durable native witness, candidate, neighbors and regressions under the same checker. |
+| N6 · RISC-V and firmware | Retained four-case RISC-V and firmware/MMIO results. Bind the reviewed validator to current application startup and verify exact readback. |
+| N7 · Vivado | Retained synthesis/routed characterization and partial job binding. Require an authoritative completed baseline, requirements and actual comparison. |
+| N8 · KiCad | Public backend lock fix is integrated. Retained private export stopped at a lock checkpoint and skipped BOM. Qualify full exports, configured checks and independent part and mapping facts. |
+| N9 · Cross-domain consistency | Comparison source exists. Establish an independent fact pair, reproduce a supported discrepancy and rerun affected checks after correction. |
+| N10 · Lifecycle recovery | Offline checks cover selected boundaries. Exercise a real isolated fault, reconcile effects and verify recovery and readback. |
+| N11 · Evaluation and release | Nine evaluation cases and 54 plans frozen. Resolve truth labels and comparable budgets, collect measured results and verify clean release replay. |
+| N12 · Extensions | Analog and ASIC investigations are stretch work. Broader software and desktop adapters are deferred. |
+
+The inherited Phase A source work closed nine implementation packets. Inherited Phase B retains four accepted, eight partial, two held and 18 planned tasks out of 32. Review and CI count separately from current operational qualification.
+
+## Issue tracking
 
 | Workstream | Successor issue | Inherited issue |
 |---|---|---|
@@ -25,7 +47,7 @@ The first integration target is one supported current path from an exact design 
 3. Verify the current workbench through real API and browser readback, exact imports, replay, exports and candidate reports. Settle owned resources.
 4. Establish actual recovery behavior, comparable evaluation, release reproduction and supported claims. Analog and ASIC investigations remain stretch scope. Broader software and desktop adapters follow the primary engineering gates.
 
-The [demonstration and evidence guide](https://github.com/desanv01/VerifForge/blob/5453a5759af8d3529f2226ca9880f46eac618c18/docs/project/DEMO.md) describes what was shown in the original submission. Follow the open issues for successor qualification.
+See the [implementation gameplan](IMPLEMENTATION_GAMEPLAN.md) for exit conditions and the [evidence guide](DEMO.md) for recorded results.
 
 ## Contributions
 
