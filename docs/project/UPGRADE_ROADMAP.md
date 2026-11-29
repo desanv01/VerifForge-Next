@@ -1,6 +1,6 @@
 # VerifForge Next upgrade roadmap
 
-Engineering snapshot as of **28 November 2026 (Malaysia time)**. VerifForge Next continues the local engineering investigation workbench from the [original VerifForge revision](https://github.com/desanv01/VerifForge/tree/5453a5759af8d3529f2226ca9880f46eac618c18).
+Engineering snapshot as of **29 November 2026 (Malaysia time)**. VerifForge Next continues the local engineering investigation workbench from the [original VerifForge revision](https://github.com/desanv01/VerifForge/tree/5453a5759af8d3529f2226ca9880f46eac618c18).
 
 The first integration target is one supported current path from an exact design and requirement through a real experiment, independent verdict, replay, checked candidate, and workbench readback. Implementation, import, execution and repair each have distinct evidence. Historical demonstrations retain their original scope.
 
@@ -10,12 +10,12 @@ The first integration target is one supported current path from an exact design 
 | --- | --- |
 | N0 · Successor baseline | Successor issue tracking and roadmap established. [PR13](https://github.com/desanv01/VerifForge-Next/pull/13) landed scoped KiCad lock handling. [PR14](https://github.com/desanv01/VerifForge-Next/pull/14) pinned seven evidence inputs to LF. |
 | N1 · Preservation and restore | Preparation retained. Verify original writer exclusion and cold data boundaries, then qualify an isolated restore using the exact registry and schema. |
-| N2 · Trusted runtime | Launcher and isolated configuration prepared. Qualify trusted process startup, durable attempts, current schema and real RQ/Redis settlement. |
+| N2 · Trusted runtime | A fresh isolated PostgreSQL 16 target reached schema head and a restricted app role queued one directed FIFO attempt through the application. Independent readback matched the persisted plan. Valkey, RQ, simulator execution and durable settlement remain open. |
 | N3 · Planner feedback | One retained native FIFO experiment used a model proposal and independent checker, followed by a checked-feedback request whose proposed experiment remains unexecuted. Current runtime, cancellation and recovery remain open. |
-| N4 · Workbench and evidence | [PR15](https://github.com/desanv01/VerifForge-Next/pull/15) passed review and CI at the snapshot. Require real isolated API/browser, exact imports, replay, downloads and candidate readback. |
+| N4 · Workbench and evidence | [PR15](https://github.com/desanv01/VerifForge-Next/pull/15) added the pinned launch preflight. TypeScript and Vite built the workbench. One loopback request returned the exact compiled HTML. Real API/browser, exact imports, replay, downloads and candidate readback remain open. |
 | N5 · RTL repair | A curated arithmetic witness and suite were prepared offline. Qualify a durable native witness, candidate, neighbors and regressions under the same checker. |
 | N6 · RISC-V and firmware | Retained four-case RISC-V and firmware/MMIO results. Bind the reviewed validator to current application startup and verify exact readback. |
-| N7 · Vivado | Retained synthesis/routed characterization and partial job binding. Require an authoritative completed baseline, requirements and actual comparison. |
+| N7 · Vivado | Retained synthesis and routed characterization. [PR17](https://github.com/desanv01/VerifForge-Next/pull/17), [PR18](https://github.com/desanv01/VerifForge-Next/pull/18) and [PR19](https://github.com/desanv01/VerifForge-Next/pull/19) integrated grant reading, dispatch and claim enforcement, and historical source resolution. The authoritative baseline, independent requirements and native comparison remain open. |
 | N8 · KiCad | Public backend lock fix is integrated. Retained private export stopped at a lock checkpoint and skipped BOM. Qualify full exports, configured checks and independent part and mapping facts. |
 | N9 · Cross-domain consistency | Comparison source exists. Establish an independent fact pair, reproduce a supported discrepancy and rerun affected checks after correction. |
 | N10 · Lifecycle recovery | Offline checks cover selected boundaries. Exercise a real isolated fault, reconcile effects and verify recovery and readback. |
