@@ -9,15 +9,19 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import re
 import time
 import types
 from typing import Callable
+
+from veriforge.core.runtime_control import ControlReader
 
 from . import investigation as checker
 from .investigation import VivadoExecution, VivadoInvestigation, VivadoProjectIdentity
 from .readiness import BatchRecipe, EXERCISE3_HASHES, SourceIdentity, render_batch_recipe
 
 CAP = 1048576
+NATIVE_JOB_ID = re.compile(r'vivado-repair-[0-9a-f]{32}')
 IMPLEMENTATION_SHA256 = sha256(Path(__file__).read_bytes()).hexdigest()
 NAMES = ('exercise3_core.v', 'exercise3_nexys_video_top.v', 'nexys_video_exercise3.xdc')
 APPROVED_XDC_SHA256 = EXERCISE3_HASHES[NAMES[2]]
@@ -47,7 +51,6 @@ def _read(path):
 
 
 def _sha(value):
-    import re
     if not isinstance(value,str) or not re.fullmatch('[a-f0-9]{64}',value): raise ValueError('SHA256 required')
 
 
@@ -284,10 +287,51 @@ class PrivateFixedBatchAdapter:
         module.LAUNCHER=str(self.installation.launcher)
         return module
 
+    def reservation_binding(self, prepared):
+        """Exact association for main's reviewed engineering_tool reservation.
+
+        Main must retain this object from the admitted PreparedRepair and trusted
+        installation. Computing a binding does not grant execution authority.
+        """
+        profile=prepared.pins.profile
+        native_job_id = prepared.directory.name
+        if not NATIVE_JOB_ID.fullmatch(native_job_id):
+            raise ValueError('exact native repair job ID required')
+        if profile not in PROFILES:raise ValueError('unsupported fixed recipe')
+        if self.installation.launcher is None or self.installation.launcher_sha256 is None:
+            raise ValueError('host-reviewed launcher identity required')
+        binding={'schema':'vivado.reservation-binding.v2','profile':profile,
+                 'native_job_id':native_job_id,
+                 'baseline_sha256':prepared.baseline_sha256,
+                 'original_plan_sha256':prepared.original_plan_sha256,
+                 'candidate_plan_sha256':prepared.candidate_plan_sha256,
+                 'installation_sha256':self.installation.identity_sha256,
+                 'controller_sha256':PROFILES[profile][1],
+                 'recipe_sha256':PROFILES[profile][2],
+                 'launcher_sha256':self.installation.launcher_sha256}
+        for key,value in binding.items():
+            if key.endswith('_sha256'):_sha(value)
+        return binding
+
     def execute(self, prepared, hooks, deadline):
+        expected_binding=self.reservation_binding(prepared)
+        control=ControlReader(self.root/'.coordination/current-state.json')
         def native_gate():
-            state=json.loads(_read(self.root/'.coordination/current-state.json'))
-            return (state['control']=='RUNNING' and state.get('resource_reservations',{}).get('engineering_tool',{}).get('owner')==self.owner
+            try:
+                if control.path.is_symlink() or control.path.is_junction():
+                    return False
+            except OSError:
+                return False
+            state=control.read_running_document()
+            if state is None:
+                return False
+            reservations=state.get('resource_reservations')
+            if type(reservations) is not dict:
+                return False
+            reservation=reservations.get('engineering_tool')
+            return (type(reservation) is dict and reservation.get('owner')==self.owner
+                    and reservation.get('vivado_binding')==expected_binding
+                    and self.reservation_binding(prepared)==expected_binding
                     and _gate(hooks,deadline)is None)
         if not native_gate():raise ValueError('exact canonical main grant unavailable')
         profile=prepared.pins.profile

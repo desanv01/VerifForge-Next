@@ -52,6 +52,27 @@ cancelled, available_physical_bytes, monotonic)`. The callbacks reread current
 trusted controls and that job's durable cancellation state. They must not capture
 a stale approval boolean. Native dispatch also rereads canonical RUNNING and the
 exact exclusive engineering-tool owner during the controller's monitoring.
+The reservation must also include `vivado_binding` generated through
+`runtime.reservation_request(job_id,baseline,expected_candidate_plan_sha256=retained_candidate_hash)`.
+This trusted-host method validates the retained candidate, unclaimed prepared
+state, clear I/O observations, complete baseline, protected requirements bytes
+and installed controller/recipe/launcher bytes without importing or executing
+a controller. It returns a review request containing owner and binding. This closed
+association binds the opaque native job ID together with the baseline,
+original/candidate plans, profile, controller, recipe, installation and explicit
+launcher identities. Main reviews and records the v2 binding
+in `resource_reservations.engineering_tool`; merely computing it grants nothing.
+The main-owned resource authority is the actual grant issuer. It must review
+this request against authorized project/version identities, fresh resource
+measurement and bounded operation scope before recording the grant. The runtime
+does not write controls or issue reservations. No automatic HTTP/model path may
+copy a request into a grant. The canonical main authority integration and actual
+qualification remain separate gaps; an owner-only historical grant fails closed.
+The native gate requires it before controller loading and on every control poll.
+An owner-only reservation, a v1 binding, or a reservation for another native
+job refuses even when the owner and both plan hashes match.
+Readiness/metadata and blocked workflows do not require a native grant. This is
+a source-level authority association, not native/tool/requirements qualification.
 Startup requires 2GiB physical headroom; this is not a continuous quota.
 Synthesis/routed deadlines remain300/600s. The existing bounded storage, stdout,
 receipt, file and entry limits and owned Windows Job settlement remain in force.

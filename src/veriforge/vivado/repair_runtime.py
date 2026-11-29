@@ -7,7 +7,6 @@ worker-only; this module supplies no HTTP route, global enable switch or DB.
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
-import re
 from typing import Callable
 from uuid import uuid4
 
@@ -16,7 +15,7 @@ from .investigation import (VivadoInvestigation, VivadoProjectIdentity, VivadoEx
 from .readiness import SourceIdentity
 from .repair_execution import (
     ControllerInstallation, PrivateFixedBatchAdapter, PreparedRepair, RepairHooks,
-    RepairPins, PROFILES, _digest, _json, _read, _sha, _verify, execute_repair, prepare_repair,
+    RepairPins, NATIVE_JOB_ID, PROFILES, _digest, _json, _read, _sha, _verify, execute_repair, prepare_repair,
 )
 
 
@@ -60,7 +59,7 @@ class VivadoRepairRuntime:
     def _directory(self, job_id):
         if any(p.is_symlink()or p.is_junction()for p in (self.root,*self.root.parents)):
             raise ValueError('artifact root binding changed')
-        if not isinstance(job_id,str) or not re.fullmatch(r'vivado-repair-[0-9a-f]{32}',job_id):
+        if not isinstance(job_id,str) or not NATIVE_JOB_ID.fullmatch(job_id):
             raise ValueError('opaque repair job ID required')
         directory=self.root/job_id
         if directory.is_symlink()or directory.is_junction():raise ValueError('linked job rejected')
@@ -218,6 +217,25 @@ class VivadoRepairRuntime:
                 'baseline_sha256':prepared.baseline_sha256,'candidate_plan_sha256':prepared.candidate_plan_sha256,
                 'execution_status':status,'blockers':_requirements_blockers(baseline,prepared.pins),
                 'repair_status':'not_validated','result':result,'result_sha256':receipt_sha}
+
+    def reservation_request(self,job_id:str,baseline:VivadoInvestigation,*,expected_candidate_plan_sha256:str)->dict:
+        """Prepare the exact main-review request, never issue a runtime grant.
+
+        The trusted main resource authority must review this request and reserve
+        the slot separately. Public API/model input cannot approve its own work.
+        """
+        current=self.inspect(job_id,baseline,expected_candidate_plan_sha256=expected_candidate_plan_sha256)
+        if current['execution_status']!='prepared':raise ValueError('job is not an unclaimed prepared candidate')
+        if current['blockers']:raise ValueError('missing I/O requirements block reservation review')
+        if not baseline.complete_report_set or baseline.execution.status!='completed':
+            raise ValueError('baseline evidence incomplete')
+        prepared=self._load(job_id,baseline,expected_candidate_plan_sha256)
+        self._requirements(prepared.pins)
+        _verify(prepared,fresh=True)
+        self.installation.verify_launcher()
+        self.installation.controller(prepared.pins.profile)
+        self.installation.recipe(prepared.pins.profile)
+        return {'owner':self.runner.owner,'vivado_binding':self.runner.reservation_binding(prepared)}
 
     def execute(self,job_id:str,baseline:VivadoInvestigation,*,expected_candidate_plan_sha256:str)->dict:
         """Worker-only, one invocation. Duplicate/uncertain delivery never reruns."""
