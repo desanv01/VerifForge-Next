@@ -8,12 +8,16 @@ from dataclasses import asdict, dataclass,field
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 from uuid import uuid4
 from veriforge.contracts.eda_tools import EdaRequirements,EdaConfiguration
 from veriforge.system_investigation import eda_records as eda
 from . import eda_policy, investigations, service
 from .eda_investigations import AdmittedEda
 from .eda_repair_runtime import VivadoDriver, KiCadDriver
+
+if TYPE_CHECKING:
+    from veriforge.vivado.completed_original import ReviewedCompletedOriginal
 
 MAX_FILE=1048576
 MAX_CATALOG_BYTES=64*MAX_FILE
@@ -71,6 +75,7 @@ class NativeAssociation:
     native_configuration: tuple=field(default=(),repr=False)
     exported_xml: object=None
     io_requirements: object=field(default=None,repr=False)
+    completed_original: 'ReviewedCompletedOriginal | None'=field(default=None,repr=False)
 
 
 class ReviewedNativeCatalog:
@@ -93,6 +98,12 @@ class ReviewedNativeCatalog:
             for pin in (item.content_sha256,item.revision_sha256):
                 _require(type(pin)is str and len(pin)==64 and all(c in '0123456789abcdef'for c in pin))
             total+=len(_bytes(item.provenance))
+            if item.completed_original is not None:
+                from veriforge.vivado.completed_original import ReviewedCompletedOriginal
+                _require(type(item.completed_original) is ReviewedCompletedOriginal)
+                item.completed_original.checked_record()
+                _require(item.provenance.reference.sha256 == item.completed_original.provenance_sha256)
+                total += len(item.completed_original.record) + len(item.completed_original.plan)
             for pairs in (item.files,item.native_configuration):
                 _require(type(pairs)is tuple)
                 if pairs:total+=sum(map(len,_pairs(pairs).values()))
@@ -200,9 +211,14 @@ class ImmutableEdaResolver:
             files=_pairs(tuple((s.name,take(s.reference))for s in run.sources),NAMES)
             groups.append(files);identities.append(tuple(SourceIdentity(n,sha256(b).hexdigest(),len(b))for n,b in sorted(files.items())))
         item,record,run,req,take=old
-        baseline=investigate_vivado_reports(VivadoProjectIdentity(req.part,req.top,req.clock_period_ps/1000,
-            identities[0],req.recipe.sha256),VivadoExecution('not_run',None,run.receipt.sha256),
-            {r.name:take(r.reference)for r in run.reports})
+        project = VivadoProjectIdentity(req.part,req.top,req.clock_period_ps/1000,
+                                        identities[0],req.recipe.sha256)
+        reports = {r.name:take(r.reference) for r in run.reports}
+        if item.completed_original is None:
+            baseline = investigate_vivado_reports(
+                project,VivadoExecution('not_run',None,run.receipt.sha256),reports)
+        else:
+            baseline = self._completed_vivado_original(host,old,project,groups[0],reports)
         _require(baseline.design_phase==host.profile)
         io=old[0].io_requirements
         _require(io==new[0].io_requirements)
@@ -239,6 +255,34 @@ class ImmutableEdaResolver:
         runtime=VivadoRepairRuntime(self.root/'vivado-native',host.installation,host.owner,host.hooks_factory,requirements_document=document)
         return VivadoDriver(runtime,original=directory/'original',candidate=directory/'candidate',
             baseline=baseline,pins=pins,configuration_hash=run.configuration.sha256)
+
+    def _completed_vivado_original(self, host, old, project, source_bytes, reports):
+        from veriforge.vivado.completed_original import (
+            CaptureArtifact, OriginalAssociation, verify_completed_original,
+        )
+        item,record,run,req,take = old
+        _require(run.receipt.attempt_id is not None)
+        refs = {source.reference for source in run.sources}
+        _require(all(set(report.source_refs) == refs for report in run.reports))
+        receipt = take(run.receipt)
+        association = OriginalAssociation(
+            project_id=item.project_id, version_id=item.version_id,
+            content_sha256=item.content_sha256, revision_id=item.revision_id,
+            revision_sha256=item.revision_sha256, attempt_id=run.receipt.attempt_id,
+            configuration=run.configuration, requirements=record.requirements, recipe=req.recipe,
+            receipt=CaptureArtifact(name='receipt', reference=run.receipt, bytes=len(receipt)),
+            sources=tuple(CaptureArtifact(name=source.name, reference=source.reference,
+                           bytes=len(source_bytes[source.name]))
+                          for source in sorted(run.sources, key=lambda source: source.name)),
+            reports=tuple(CaptureArtifact(name=report.name, reference=report.reference,
+                           bytes=len(reports[report.name]))
+                          for report in sorted(run.reports, key=lambda report: report.name)),
+        )
+        return verify_completed_original(
+            item.completed_original, association, project, profile=host.profile,
+            launcher_sha256=host.installation.launcher_sha256, provenance=_bytes(item.provenance),
+            receipt=receipt, recipe=take(req.recipe), reports=reports,
+        )
 
     def _kicad(self,host,old,new):
         from veriforge.kicad.repair_execution import Bundle,Review,FILES,IGNORED,STAGING_BYTES,STAGING_FILES,digest,encode
