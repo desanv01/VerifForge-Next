@@ -88,6 +88,38 @@ def test_complete_retained_reports_do_not_authorize_reservation(tmp_path,monkeyp
             ticket.job_id,baseline,expected_candidate_plan_sha256=ticket.candidate_plan_sha256)
 
 
+def test_read_only_grant_checks_exact_snapshot_and_strict_current_document(tmp_path,monkeypatch):
+    runtime,ticket,baseline=admitted(tmp_path,monkeypatch)
+    prepared=runtime._load(ticket.job_id,baseline,ticket.candidate_plan_sha256)
+    pinned=dict(expected_candidate_plan_sha256=ticket.candidate_plan_sha256)
+    request=runtime.reservation_request(ticket.job_id,baseline,**pinned)
+    control=tmp_path/'.coordination'
+    control.mkdir()
+    state=control/'current-state.json'
+
+    def permitted(pins=prepared.pins):
+        return runtime.reservation_granted(ticket.job_id,baseline,expected_pins=pins,**pinned)
+
+    assert not permitted()
+    raw=json.dumps({'control':'RUNNING','resource_reservations':{'engineering_tool':request}})
+    state.write_text(raw)
+    assert permitted()
+    assert not permitted(replace(prepared.pins,io_requirements_sha256='f'*64))
+    state.write_text(raw.replace('"native_job_id":','"native_job_id":"other", "native_job_id":'))
+    assert not permitted()
+    state.write_text(raw)
+    manifest=prepared.directory/'job.json'
+    saved_manifest=manifest.read_bytes()
+    manifest.write_bytes(saved_manifest.replace(b'"job_id":',b'"job_id":"other", "job_id":'))
+    with pytest.raises(ValueError,match='ambiguous prepared job manifest'):
+        permitted()
+    manifest.write_bytes(saved_manifest)
+    (prepared.directory/'execution-started.json').write_bytes(b'uncertain prior effect')
+    with pytest.raises(ValueError,match='unclaimed prepared candidate'):
+        permitted()
+    assert not (prepared.directory/'operation-claim.json').exists()
+
+
 @pytest.mark.parametrize('change',('missing_io','ticket','controller','launcher','requirements','claim'))
 def test_review_request_refuses_missing_or_changed_prerequisite(tmp_path,monkeypatch,change):
     runtime,ticket,baseline=admitted(tmp_path,monkeypatch,missing=12 if change=='missing_io'else 0)

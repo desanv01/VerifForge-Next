@@ -313,24 +313,28 @@ class PrivateFixedBatchAdapter:
             if key.endswith('_sha256'):_sha(value)
         return binding
 
+    def reservation_matches(self, expected_binding):
+        """Read current canonical authority for one previously verified binding."""
+        control = ControlReader(self.root/'.coordination/current-state.json')
+        try:
+            if control.path.is_symlink() or control.path.is_junction():
+                return False
+        except OSError:
+            return False
+        state = control.read_running_document()
+        if state is None:
+            return False
+        reservations = state.get('resource_reservations')
+        if type(reservations) is not dict:
+            return False
+        reservation = reservations.get('engineering_tool')
+        return (type(reservation) is dict and reservation.get('owner') == self.owner
+                and reservation.get('vivado_binding') == expected_binding)
+
     def execute(self, prepared, hooks, deadline):
         expected_binding=self.reservation_binding(prepared)
-        control=ControlReader(self.root/'.coordination/current-state.json')
         def native_gate():
-            try:
-                if control.path.is_symlink() or control.path.is_junction():
-                    return False
-            except OSError:
-                return False
-            state=control.read_running_document()
-            if state is None:
-                return False
-            reservations=state.get('resource_reservations')
-            if type(reservations) is not dict:
-                return False
-            reservation=reservations.get('engineering_tool')
-            return (type(reservation) is dict and reservation.get('owner')==self.owner
-                    and reservation.get('vivado_binding')==expected_binding
+            return (self.reservation_matches(expected_binding)
                     and self.reservation_binding(prepared)==expected_binding
                     and _gate(hooks,deadline)is None)
         if not native_gate():raise ValueError('exact canonical main grant unavailable')
