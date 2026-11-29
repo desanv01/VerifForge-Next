@@ -137,10 +137,13 @@ def test_launcher_rejects_unpinned_or_shell_expansion_configuration(tmp_path):
 
 def test_saved_native_receipt_must_match_full_returned_status(tmp_path,monkeypatch):
     prepared,baseline,hooks=setup(tmp_path)
+    launcher,launcher_sha256=inert_launcher(tmp_path)
+    installation=ControllerInstallation(tmp_path,tmp_path/'private'/'controller.py',
+                                        launcher=launcher,launcher_sha256=launcher_sha256)
+    adapter=PrivateFixedBatchAdapter(tmp_path,'U6-FAKE-RESERVATION',installation=installation)
     control=tmp_path/'.coordination';control.mkdir()
     (control/'current-state.json').write_text(json.dumps({'control':'RUNNING','resource_reservations':{
-        'engineering_tool':{'owner':'U6-FAKE-RESERVATION'}}}))
-    adapter=PrivateFixedBatchAdapter(tmp_path,'U6-FAKE-RESERVATION')
+        'engineering_tool':{'owner':'U6-FAKE-RESERVATION','vivado_binding':adapter.reservation_binding(prepared)}}}))
     def fake_protocol(**kwargs):
         assert kwargs['control_probe']()is True
         assert kwargs['validate']()==prepared.pins.candidate

@@ -56,7 +56,7 @@ def setup(tmp_path, missing=0, io=True):
     identity=VivadoProjectIdentity('xc7a200tsbg484-1','exercise3_nexys_video_top',10,tuple(originals),PROFILES['synthesis'][2])
     baseline=investigate_vivado_reports(identity,VivadoExecution('completed',0,'b'*64),report_bytes(missing,wns=-0.1))
     pins=RepairPins('synthesis',tuple(originals),tuple(candidates),'c'*64 if io else None,IMPLEMENTATION_SHA256)
-    prepared=prepare_repair(original,candidate,tmp_path/'execution',baseline,pins,project_root=tmp_path)
+    prepared=prepare_repair(original,candidate,tmp_path/('vivado-repair-'+'a'*32),baseline,pins,project_root=tmp_path)
     hooks=RepairHooks(lambda:True,lambda:True,lambda:False,lambda:2**31,lambda:0)
     return prepared,baseline,hooks
 

@@ -30,11 +30,15 @@ class ControlReader:
         object.__setattr__(self, "path", Path(self.path))
 
     def __call__(self) -> str:
+        return "RUNNING" if self.read_running_document() is not None else "STOPPED"
+
+    def read_running_document(self) -> dict | None:
+        """Return one freshly read, strictly parsed RUNNING document."""
         descriptor = None
         try:
             target = self.path.stat()
             if not stat.S_ISREG(target.st_mode) or target.st_size > self.max_bytes:
-                return "STOPPED"
+                return None
             # Nonblocking open prevents a regular-file -> FIFO replacement race
             # from hanging on POSIX. Reject symlink/device targets where the OS
             # exposes that flag; verify the descriptor before any read on all OSes.
@@ -43,7 +47,7 @@ class ControlReader:
             descriptor = os.open(self.path, flags)
             before = os.fstat(descriptor)
             if not stat.S_ISREG(before.st_mode) or before.st_size > self.max_bytes:
-                return "STOPPED"
+                return None
             raw = os.read(descriptor, self.max_bytes + 1)
             after = os.fstat(descriptor)
             # Atomic replacement is observed on each new open. In-place writes
@@ -54,14 +58,14 @@ class ControlReader:
             if (len(raw) != before.st_size or len(raw) > self.max_bytes or not stat.S_ISREG(after.st_mode) or
                     not stat.S_ISREG(current.st_mode) or identity(target) != identity(before) or
                     identity(before) != identity(after) or identity(after) != identity(current)):
-                return "STOPPED"
+                return None
             value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_constant)
-            return "RUNNING" if type(value) is dict and value.get("control") == "RUNNING" else "STOPPED"
+            return value if type(value) is dict and value.get("control") == "RUNNING" else None
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
-            return "STOPPED"
+            return None
         finally:
             if descriptor is not None:
                 try:
                     os.close(descriptor)
                 except OSError:
-                    return "STOPPED"
+                    return None
