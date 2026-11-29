@@ -1,7 +1,7 @@
 """Transactional ID-only native candidate state machine; no native dispatch."""
 from datetime import datetime,timedelta,timezone
 from typing import Annotated,Literal
-from pydantic import Field,StrictBool,StrictInt
+from pydantic import Field,StrictBool,StrictInt,ValidationError
 from sqlalchemy import select
 from veriforge.contracts import Identifier,Sha256,WireModel,canonical_hash
 from .database import InvestigationVersion,Project,identifier,now
@@ -90,13 +90,44 @@ def prepared(job,ticket):
     job.status='cancelled' if job.cancel_requested else 'blocked' if ticket.blockers else 'queued'
     job.dispatch_pending=job.status=='queued'
 
-def claim(job,*,policy,at=None,running=True):
+def _stored_vivado_ticket(job):
+    try:
+        return EdaTicket.model_validate(job.ticket)
+    except ValidationError:
+        return None
+
+
+def checked_vivado_ticket(job):
+    ticket = _stored_vivado_ticket(job)
+    if (ticket is None or canonical_hash(ticket) != job.ticket_hash or
+            ticket.configuration_hash != job.configuration_hash or ticket.blockers):
+        job.status = 'quarantined'
+        job.dispatch_pending = False
+        return None
+    return ticket
+
+
+def claim(job,*,policy,at=None,running=True,authorize_vivado=None):
     if job.status!='queued':return None
+    if job.domain == 'vivado':
+        ticket = checked_vivado_ticket(job)
+        if ticket is None:
+            return None
     if not running or job.cancel_requested or canonical_hash(policy)!=job.policy_hash or not policy.enabled or utc(at)>=job.deadline_at:
         job.status='cancelled';job.dispatch_pending=False;return None
-    ticket=EdaTicket.model_validate(job.ticket)
-    if canonical_hash(ticket)!=job.ticket_hash or ticket.configuration_hash!=job.configuration_hash or ticket.blockers:
-        job.status='quarantined';job.dispatch_pending=False;return None
+    if job.domain == 'vivado':
+        if authorize_vivado is None or authorize_vivado(ticket) is not True:
+            job.status = 'quarantined'
+            job.dispatch_pending = False
+            return None
+        if utc(at) >= job.deadline_at:
+            job.status = 'cancelled'
+            job.dispatch_pending = False
+            return None
+    else:
+        ticket=EdaTicket.model_validate(job.ticket)
+        if canonical_hash(ticket)!=job.ticket_hash or ticket.configuration_hash!=job.configuration_hash or ticket.blockers:
+            job.status='quarantined';job.dispatch_pending=False;return None
     job.claim_token=identifier();job.status='claimed';job.dispatch_pending=False
     return job.claim_token
 
@@ -109,11 +140,18 @@ def finish(job,token,result,*,authorized=True):
 
 def cancel(session,job_id):
     job=owned(session,job_id,lock=True);job.cancel_requested=True
-    if job.status in ('preparing','queued','blocked'):job.status='cancelled';job.dispatch_pending=False
+    if job.status in ('preparing','queued','blocked'):
+        expects_ticket = job.status != 'preparing' or job.ticket is not None or job.ticket_hash is not None
+        malformed = job.domain == 'vivado' and expects_ticket and _stored_vivado_ticket(job) is None
+        job.status = 'quarantined' if malformed else 'cancelled'
+        job.dispatch_pending = False
     return view(job)
 
 def view(job):
-    ticket=EdaTicket.model_validate(job.ticket) if job.ticket else None
+    if job.domain == 'vivado':
+        ticket = _stored_vivado_ticket(job)
+    else:
+        ticket=EdaTicket.model_validate(job.ticket) if job.ticket else None
     result=EdaCompletion.model_validate(job.result).model_dump(mode='json') if job.result else None
     return dict(job_id=job.id,domain=job.domain,project_id=job.project_id,original_version_id=job.original_version_id,
         candidate_version_id=job.candidate_version_id,status=job.status,cancel_requested=job.cancel_requested,

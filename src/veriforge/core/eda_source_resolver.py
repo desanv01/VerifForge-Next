@@ -154,20 +154,35 @@ class ImmutableEdaResolver:
         return item,record,run,req,take
 
     def __call__(self,domain,original,candidate):
+        host,old,new = self._authority_inputs(domain,original,candidate)
+        if domain=='kicad':return self._kicad(host,old,new)
+        return self._vivado(host,old,new)
+
+    def verify_vivado_grant(self, session, original, candidate, ticket):
+        """Check the exact admitted pair and grant without materializing sources."""
+        from .eda_repair_jobs import EdaTicket
+        if type(ticket) is not EdaTicket:
+            return False
+        host,old,new = self._authority_inputs('vivado',original,candidate,session=session)
+        return self._vivado(host,old,new,ticket=ticket)
+
+    def _authority_inputs(self,domain,original,candidate,*,session=None):
         _require(type(self.catalog)is ReviewedNativeCatalog and self.catalog._seal is _SEAL and
                  domain in ('vivado','kicad') and original.id!=candidate.id and
                  original.project_id==candidate.project_id)
         host=self.vivado if domain=='vivado'else self.kicad
         _require(host is not None)
-        with self.sessions()as session:
+        if session is None:
+            with self.sessions() as opened:
+                old=self._read(opened,original,domain);new=self._read(opened,candidate,domain)
+        else:
             old=self._read(session,original,domain);new=self._read(session,candidate,domain)
         _require(old[1].requirements==new[1].requirements and old[2].configuration==new[2].configuration and
                  old[2].project.revision_id!=new[2].project.revision_id and
                  old[0].installation==host.installation and new[0].installation==host.installation)
-        if domain=='kicad':return self._kicad(host,old,new)
-        return self._vivado(host,old,new)
+        return host,old,new
 
-    def _vivado(self,host,old,new):
+    def _vivado(self,host,old,new,*,ticket=None):
         from veriforge.vivado.investigation import (VivadoProjectIdentity,VivadoExecution,
             investigate_vivado_reports,IMPLEMENTATION_SHA256)
         from veriforge.vivado.readiness import SourceIdentity
@@ -191,12 +206,25 @@ class ImmutableEdaResolver:
         _require(baseline.design_phase==host.profile)
         io=old[0].io_requirements
         _require(io==new[0].io_requirements)
+        io_bytes = None if io is None else _bytes(io)
         pins=RepairPins(host.profile,identities[0],identities[1],
-                        None if io is None else sha256(_bytes(io)).hexdigest(),IMPLEMENTATION_SHA256)
+                        None if io_bytes is None else sha256(io_bytes).hexdigest(),IMPLEMENTATION_SHA256)
+        if ticket is not None:
+            if (ticket.configuration_hash != run.configuration.sha256 or
+                    ticket.baseline_hash != baseline.investigation_sha256):
+                return False
+            runtime = VivadoRepairRuntime(self.root/'vivado-native', host.installation,
+                                          host.owner, host.hooks_factory,
+                                          requirements_bytes=io_bytes)
+            return runtime.reservation_granted(
+                ticket.native_job_id, baseline,
+                expected_candidate_plan_sha256=ticket.candidate_plan_sha256,
+                expected_pins=pins,
+            )
         # Source/requirements/pins and real installed controller/recipe bytes are
         # checked before creating even a materialization directory.
         host.installation.controller(host.profile);host.installation.recipe(host.profile);host.installation.verify_launcher()
-        _require(sum(len(b)for files in groups for b in files.values())+(0 if io is None else len(_bytes(io)))<=7*MAX_FILE)
+        _require(sum(len(b)for files in groups for b in files.values())+(0 if io_bytes is None else len(io_bytes))<=7*MAX_FILE)
         _unlinked(self.root);directory=self.root/('eda-source-'+uuid4().hex);directory.mkdir(mode=0o700)
         for label,files in zip(('original','candidate'),groups):
             target=directory/label;target.mkdir(mode=0o700)
@@ -204,8 +232,8 @@ class ImmutableEdaResolver:
                 with (target/name).open('xb')as out:out.write(raw)
                 _require((target/name).read_bytes()==raw)
         document=None
-        if io is not None:
-            document=directory/'requirements.bin';document.write_bytes(_bytes(io))
+        if io_bytes is not None:
+            document=directory/'requirements.bin';document.write_bytes(io_bytes)
         # Native tickets survive API/worker re-resolution. Source snapshots are
         # fresh, but the trusted retained job root is stable across processes.
         runtime=VivadoRepairRuntime(self.root/'vivado-native',host.installation,host.owner,host.hooks_factory,requirements_document=document)

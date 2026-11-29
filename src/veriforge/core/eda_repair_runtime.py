@@ -1,10 +1,11 @@
 """Per-process trusted EDA installation and ID-only transactional worker entry."""
-from dataclasses import dataclass,replace
+from dataclasses import dataclass,field,replace
 from copy import copy
 from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select
+from sqlalchemy import and_,or_,select
 from veriforge.contracts import canonical_hash
 from . import eda_repair_jobs as jobs,service
 from .eda_schema import require_eda_schema
@@ -63,12 +64,48 @@ class KiCadDriver:
         return jobs.EdaCompletion(ticket_hash=canonical_hash(ticket),configuration_hash=self.configuration_hash,
             native_result_sha256=sha256(raw).hexdigest(),retained=True,settled=True,execution_status='completed')
 
+class _DispatchSweep:
+    """Process-local keyset position across bounded dispatcher ticks."""
+
+    def __init__(self):
+        self._after = None
+        self._through = None
+        self._lock = Lock()
+
+    def next_ids(self, sessions, limit):
+        from .eda_repair_models import EdaRepairJob as Job
+
+        pending = select(Job.created_at, Job.id).where(
+            Job.status == 'queued', Job.dispatch_pending.is_(True))
+        with self._lock, sessions() as session:
+            if self._through is None:
+                upper = session.execute(pending.order_by(
+                    Job.created_at.desc(), Job.id.desc()).limit(1)).first()
+                if upper is None:
+                    return []
+                self._through = tuple(upper)
+            latest, last_id = self._through
+            query = pending.where(or_(Job.created_at < latest,
+                                      and_(Job.created_at == latest, Job.id <= last_id)))
+            if self._after is not None:
+                created_at, job_id = self._after
+                query = query.where(or_(Job.created_at > created_at,
+                                        and_(Job.created_at == created_at, Job.id > job_id)))
+            rows = list(session.execute(query.order_by(Job.created_at, Job.id).limit(limit)))
+            if len(rows) == limit and tuple(rows[-1]) != self._through:
+                self._after = tuple(rows[-1])
+            else:
+                self._after = self._through = None
+        return [job_id for _, job_id in rows]
+
+
 @dataclass(frozen=True)
 class EdaRepairRuntime:
     sessions:object
     resolver:object
     policy_reader:object
     control:object
+    _dispatch_sweep:_DispatchSweep=field(default_factory=_DispatchSweep,init=False,repr=False,compare=False)
     def policy(self):
         p=self.policy_reader()
         return jobs.EdaRepairPolicy.model_validate_json(p.model_dump_json())
@@ -85,6 +122,20 @@ class EdaRepairRuntime:
         driver=self.resolver(domain,old,new)
         if type(driver) not in (VivadoDriver,KiCadDriver) or driver.domain!=domain:raise service.Conflict('Unsupported installed EDA driver')
         return driver
+    def vivado_grant_is_current(self, session, job, ticket):
+        try:
+            request = jobs.EdaRepairRequest(
+                project_id=job.project_id, original_version_id=job.original_version_id,
+                candidate_version_id=job.candidate_version_id,
+            )
+            old,new = jobs.versions(session,request,'vivado')
+            if (old.content_hash,new.content_hash) != (job.original_hash,job.candidate_hash):
+                return False
+            if self.resolver.verify_vivado_grant(session, old, new, ticket) is not True:
+                return False
+            return canonical_hash(self.enabled()) == job.policy_hash
+        except Exception:
+            return False
     def submit(self,request,domain,key):
         policy=self.ready()
         try:
@@ -139,9 +190,20 @@ def dispatch_one(job_id,queue):
     with runtime.sessions.begin() as session:
         job=jobs.owned(session,job_id,lock=True)
         if job.status!='queued' or not job.dispatch_pending:return False
+        if job.domain == 'vivado':
+            ticket = jobs.checked_vivado_ticket(job)
+            if ticket is None:
+                return False
         policy=runtime.enabled()
         if job.cancel_requested or canonical_hash(policy)!=job.policy_hash or jobs.utc()>=job.deadline_at:
             job.status='cancelled';job.dispatch_pending=False;return False
+        if job.domain == 'vivado':
+            if not runtime.vivado_grant_is_current(session, job, ticket):
+                return False
+            if jobs.utc() >= job.deadline_at:
+                job.status = 'cancelled'
+                job.dispatch_pending = False
+                return False
         # Repeated delivery after uncertain enqueue is safe: only one durable claim.
         queue.enqueue('veriforge.core.eda_repair_runtime.run_eda_job',job.id,job_id='eda-'+job.id,
                       job_timeout=min(1860,policy.max_wall_seconds+60),result_ttl=0)
@@ -150,11 +212,9 @@ def dispatch_one(job_id,queue):
 
 def dispatch_ready(queue,*,limit=16):
     """Bounded hook for the existing dispatcher tick, not a new scheduler."""
-    from .eda_repair_models import EdaRepairJob
     if type(limit) is not int or not 1<=limit<=64:raise ValueError('bounded EDA dispatch batch required')
     runtime=configured();runtime.ready()
-    with runtime.sessions() as session:
-        ids=list(session.scalars(select(EdaRepairJob.id).where(EdaRepairJob.status=='queued',EdaRepairJob.dispatch_pending.is_(True)).order_by(EdaRepairJob.created_at,EdaRepairJob.id).limit(limit)))
+    ids = runtime._dispatch_sweep.next_ids(runtime.sessions, limit)
     sent=failed=0
     for identity in ids:
         try:sent+=int(dispatch_one(identity,queue))
@@ -166,7 +226,8 @@ def run_eda_job(job_id):
     runtime.ready()
     with runtime.sessions.begin() as session:
         job=jobs.owned(session,job_id,lock=True)
-        token=jobs.claim(job,policy=runtime.policy(),running=runtime.control()=='RUNNING')
+        token=jobs.claim(job,policy=runtime.policy(),running=runtime.control()=='RUNNING',
+                         authorize_vivado=lambda ticket:runtime.vivado_grant_is_current(session,job,ticket))
         if token is None:return jobs.view(job)
         request=jobs.EdaRepairRequest(project_id=job.project_id,original_version_id=job.original_version_id,candidate_version_id=job.candidate_version_id)
         ticket=jobs.EdaTicket.model_validate(job.ticket);domain=job.domain

@@ -6,6 +6,7 @@ worker-only; this module supplies no HTTP route, global enable switch or DB.
 """
 from dataclasses import asdict, dataclass
 import json
+from os.path import lexists
 from pathlib import Path
 from typing import Callable
 from uuid import uuid4
@@ -43,7 +44,8 @@ class VivadoRepairRuntime:
 
     def __init__(self, artifact_root: Path, installation: ControllerInstallation,
                  owner: str, hooks_factory: Callable[[str], RepairHooks], *,
-                 requirements_document: Path | None = None):
+                 requirements_document: Path | None = None,
+                 requirements_bytes: bytes | None = None):
         artifact_root=Path(artifact_root)
         if not artifact_root.is_absolute():raise ValueError('absolute artifact root required')
         if any(p.is_symlink() or p.is_junction() for p in (artifact_root,*artifact_root.parents)):
@@ -53,6 +55,10 @@ class VivadoRepairRuntime:
         self.runner=PrivateFixedBatchAdapter(installation.project_root,owner,installation=installation)
         self.hooks_factory=hooks_factory
         self.requirements_document=requirements_document
+        self.requirements_bytes=requirements_bytes
+        if requirements_bytes is not None and (type(requirements_bytes) is not bytes or
+                                                requirements_document is not None):
+            raise ValueError('one trusted requirements input required')
         if requirements_document is not None and not Path(requirements_document).is_absolute():
             raise ValueError('absolute trusted requirements path required')
 
@@ -67,7 +73,10 @@ class VivadoRepairRuntime:
 
     def _requirements(self, pins):
         if pins.io_requirements_sha256 is not None:
-            if self.requirements_document is None or _digest(_read(Path(self.requirements_document)))!=pins.io_requirements_sha256:
+            raw = self.requirements_bytes
+            if self.requirements_document is not None:
+                raw = _read(Path(self.requirements_document))
+            if raw is None or _digest(raw) != pins.io_requirements_sha256:
                 raise ValueError('trusted requirements document unavailable/changed')
 
     def prepare(self, original: Path, candidate: Path, baseline: VivadoInvestigation,
@@ -88,11 +97,14 @@ class VivadoRepairRuntime:
         return RepairTicket(job_id,prepared.baseline_sha256,prepared.candidate_plan_sha256,
                             tuple(_requirements_blockers(baseline,pins)))
 
-    def _load(self,job_id,baseline,expected_candidate_plan_sha256):
+    def _load(self,job_id,baseline,expected_candidate_plan_sha256,*,canonical_manifest=False):
         _sha(expected_candidate_plan_sha256)
         vivado_projection(baseline)
         directory=self._directory(job_id)
-        manifest=json.loads(_read(directory/'job.json'))
+        manifest_raw = _read(directory/'job.json')
+        manifest = json.loads(manifest_raw)
+        if canonical_manifest and manifest_raw != _json(manifest):
+            raise ValueError('ambiguous prepared job manifest')
         if (manifest['schema']!='vivado.repair-job.v1' or manifest['job_id']!=job_id or
             manifest['installation_sha256']!=self.installation.identity_sha256 or
             manifest['baseline_sha256']!=baseline.investigation_sha256 or
@@ -218,24 +230,34 @@ class VivadoRepairRuntime:
                 'execution_status':status,'blockers':_requirements_blockers(baseline,prepared.pins),
                 'repair_status':'not_validated','result':result,'result_sha256':receipt_sha}
 
-    def reservation_request(self,job_id:str,baseline:VivadoInvestigation,*,expected_candidate_plan_sha256:str)->dict:
-        """Prepare the exact main-review request, never issue a runtime grant.
-
-        The trusted main resource authority must review this request and reserve
-        the slot separately. Public API/model input cannot approve its own work.
-        """
-        current=self.inspect(job_id,baseline,expected_candidate_plan_sha256=expected_candidate_plan_sha256)
-        if current['execution_status']!='prepared':raise ValueError('job is not an unclaimed prepared candidate')
-        if current['blockers']:raise ValueError('missing I/O requirements block reservation review')
+    def _reservation_candidate(self, job_id, baseline, expected_candidate_plan_sha256):
+        prepared = self._load(job_id, baseline, expected_candidate_plan_sha256,
+                              canonical_manifest=True)
+        if any(lexists(prepared.directory / name) for name in (
+                'operation-claim.json', 'execution-started.json', 'repair-execution.json')):
+            raise ValueError('job is not an unclaimed prepared candidate')
+        if _requirements_blockers(baseline, prepared.pins):
+            raise ValueError('missing I/O requirements block reservation review')
         if not baseline.complete_report_set or baseline.execution.status!='completed':
             raise ValueError('baseline evidence incomplete')
-        prepared=self._load(job_id,baseline,expected_candidate_plan_sha256)
         self._requirements(prepared.pins)
         _verify(prepared,fresh=True)
         self.installation.verify_launcher()
         self.installation.controller(prepared.pins.profile)
         self.installation.recipe(prepared.pins.profile)
+        return prepared
+
+    def reservation_request(self,job_id:str,baseline:VivadoInvestigation,*,expected_candidate_plan_sha256:str)->dict:
+        """Prepare an exact request for the trusted main resource authority."""
+        prepared = self._reservation_candidate(job_id, baseline, expected_candidate_plan_sha256)
         return {'owner':self.runner.owner,'vivado_binding':self.runner.reservation_binding(prepared)}
+
+    def reservation_granted(self, job_id, baseline, *, expected_candidate_plan_sha256, expected_pins):
+        """Verify the admitted snapshot and current grant without creating a claim."""
+        prepared = self._reservation_candidate(job_id, baseline, expected_candidate_plan_sha256)
+        if prepared.pins != expected_pins:
+            return False
+        return self.runner.reservation_matches(self.runner.reservation_binding(prepared))
 
     def execute(self,job_id:str,baseline:VivadoInvestigation,*,expected_candidate_plan_sha256:str)->dict:
         """Worker-only, one invocation. Duplicate/uncertain delivery never reruns."""

@@ -47,6 +47,20 @@ def request(**updates):return j.EdaRepairRequest(project_id='p',original_version
 def reserved(s,key='key'):
     return j.reserve(s,request(),'vivado',key,policy=P,configuration_hash='b'*64,at=AT)[0]
 
+
+class GrantedResolver:
+    def __init__(self, driver=None):
+        self.driver = driver
+        self.granted = True
+        self.checked = []
+
+    def __call__(self, *args):
+        return self.driver
+
+    def verify_vivado_grant(self, session, old, new, ticket):
+        self.checked.append((old.id, new.id, ticket))
+        return self.granted
+
 def test_request_only_ids_and_disabled_policy():
     with pytest.raises(ValueError):j.EdaRepairRequest(**request().model_dump(),command='shell')
     with pytest.raises(service.Conflict):j.reserve(Sessions(),request(),'vivado','k',policy=j.EdaRepairPolicy(),configuration_hash='b'*64)
@@ -82,7 +96,7 @@ def test_fences_before_effect(change):
 
 def test_duplicate_and_stale_claim_never_take_over():
     s=Sessions();job=reserved(s);j.prepared(job,T)
-    token=j.claim(job,policy=P,at=AT)
+    token=j.claim(job,policy=P,at=AT,authorize_vivado=lambda ticket:ticket==T)
     assert token and j.claim(job,policy=P,at=AT) is None
     result=j.EdaCompletion(ticket_hash=canonical_hash(T),configuration_hash='b'*64,native_result_sha256='9'*64,retained=True,settled=True,execution_status='completed')
     with pytest.raises(service.Conflict):j.finish(job,'stale',result)
@@ -99,7 +113,7 @@ def test_worker_cancellation_reaches_guard_and_uncertainty_quarantines():
         seen.append(guard())
         raise RuntimeError('ambiguous native effect')
     driver.execute=execute
-    runtime=r.EdaRepairRuntime(s,lambda *a:driver,lambda:P,lambda:'RUNNING')
+    runtime=r.EdaRepairRuntime(s,GrantedResolver(driver),lambda:P,lambda:'RUNNING')
     r.install_runtime(runtime)
     result=r.run_eda_job(job.id)
     assert seen==[False] and result['status']=='quarantined'
@@ -107,12 +121,45 @@ def test_worker_cancellation_reaches_guard_and_uncertainty_quarantines():
 
 def test_id_only_outbox_dispatch_and_no_resend_after_claim():
     s=Sessions();job=reserved(s);j.prepared(job,T)
-    r.install_runtime(r.EdaRepairRuntime(s,None,lambda:P,lambda:'RUNNING'))
+    r.install_runtime(r.EdaRepairRuntime(s,GrantedResolver(),lambda:P,lambda:'RUNNING'))
     calls=[];queue=SimpleNamespace(enqueue=lambda *a,**k:calls.append((a,k)))
     assert r.dispatch_one(job.id,queue) and not r.dispatch_one(job.id,queue)
     assert calls[0][0]==('veriforge.core.eda_repair_runtime.run_eda_job',job.id)
     assert calls[0][1]['job_timeout']==P.max_wall_seconds+60 and calls[0][1]['result_ttl']==0
     assert 'candidate_plan_sha256' not in str(calls)
+
+
+def test_vivado_waits_for_grant_and_rechecks_before_claim():
+    s=Sessions();job=reserved(s);j.prepared(job,T)
+    resolver=GrantedResolver()
+    resolver.granted=False
+    r.install_runtime(r.EdaRepairRuntime(s,resolver,lambda:P,lambda:'RUNNING'))
+    calls=[]
+    queue=SimpleNamespace(enqueue=lambda *a,**k:calls.append(a))
+    assert not r.dispatch_one(job.id,queue)
+    assert calls==[] and job.status=='queued' and job.dispatch_pending
+
+    resolver.granted=True
+    assert r.dispatch_one(job.id,queue) and len(calls)==1
+    resolver.granted=False
+    assert r.run_eda_job(job.id)['status']=='quarantined'
+    assert job.claim_token is None and not job.dispatch_pending
+    assert job.ticket_hash==canonical_hash(T) and job.result is None
+    assert resolver.checked==[('old','new',T)]*3
+
+
+@pytest.mark.parametrize('entry', ('dispatch', 'worker'))
+def test_vivado_ticket_drift_fences_before_grant_lookup(entry):
+    s=Sessions();job=reserved(s);j.prepared(job,T)
+    job.ticket={**job.ticket,'candidate_plan_sha256':'f'*64}
+    resolver=GrantedResolver()
+    r.install_runtime(r.EdaRepairRuntime(s,resolver,lambda:P,lambda:'RUNNING'))
+    if entry=='dispatch':
+        assert not r.dispatch_one(job.id,SimpleNamespace(
+            enqueue=lambda *a,**k:pytest.fail('changed ticket enqueued')))
+    else:
+        assert r.run_eda_job(job.id)['status']=='quarantined'
+    assert resolver.checked==[] and job.claim_token is None and job.status=='quarantined'
 
 def test_vivado_driver_passes_external_plan_identity_to_inspect_and_execute():
     driver=object.__new__(r.VivadoDriver);driver.configuration_hash='b'*64
@@ -171,7 +218,7 @@ def test_completion_rechecks_after_final_lock_and_retains_effect(monkeypatch,wit
             else:row.cancel_requested=True
         return row
     monkeypatch.setattr(j,'owned',acquire)
-    r.install_runtime(r.EdaRepairRuntime(s,lambda *a:driver,lambda:policy[0],lambda:running[0]))
+    r.install_runtime(r.EdaRepairRuntime(s,GrantedResolver(driver),lambda:policy[0],lambda:running[0]))
     result=r.run_eda_job(job.id)
     assert result['status']=='quarantined' and result['result']['native_result_sha256']=='9'*64
     assert job.claim_token is not None and not job.dispatch_pending
