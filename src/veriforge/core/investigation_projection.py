@@ -158,7 +158,11 @@ def build_projection(summary, admitted, blobs=()):
     No filesystem path, tool invocation or untrusted review assertion is accepted.
     """
     from veriforge.system_investigation import native_tool_records, records
-    from . import eda_investigations
+    from . import eda_investigations, local_status_investigations
+    from veriforge.system_investigation.local_status_records import AdmittedLocalStatus
+
+    if type(admitted) is AdmittedLocalStatus:
+        return _projection_document(summary, [local_status_investigations.project(admitted)], [])
 
     if type(admitted) not in (native_tool_records.AdmittedNativeInvestigation,
             records.AdmittedInvestigation, eda_investigations.AdmittedEda):

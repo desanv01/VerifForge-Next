@@ -21,6 +21,8 @@ from veriforge.system_investigation import native_tool_records as native
 from . import service
 from . import native_validator_policy as validator_policy
 from . import eda_investigations as eda_store
+from . import local_status_investigations as local_store
+from veriforge.system_investigation import local_status_records as local_status
 from veriforge.contracts.eda_tools import EdaAdmission, EdaInvestigation
 from .database import (Attempt, Investigation, InvestigationArtifact, InvestigationExecutionLink,
     InvestigationVersion, Project)
@@ -87,6 +89,8 @@ def _page_limit(limit, selector):
 
 
 def _schemas(selector):
+    if selector == local_store.SELECTOR:
+        return (local_store.SCHEMA_VERSION,)
     if type(selector) is not str or selector not in {'v1', 'v2', 'v3', 'all'}:
         raise ValueError('Unsupported admission schema selector')
     return {'v1': (ADMISSION_SCHEMAS[0],), 'v2': (ADMISSION_SCHEMAS[1],),
@@ -219,6 +223,12 @@ def _version(session, investigation_id, version_id):
 def _envelope(row):
     if _digest(row.content) != row.content_hash or len(row.content) > records.MAX_ENVELOPE_BYTES:
         raise ValueError('Stored envelope hash differs')
+    if row.schema_version == local_store.SCHEMA_VERSION:
+        envelope = local_store.decode(row.content)
+        if ((row.project_id, row.revision_id, row.revision_hash, row.manifest_hash) != local_store.associations(envelope)
+                or row.scope != 'recorded_import' or row.execution_status != 'not_run'):
+            raise ValueError('Stored local STATUS association differs')
+        return envelope
     envelope = eda_store.decode(row.content) if row.schema_version == ADMISSION_SCHEMAS[2] else records.decode_admission_envelope(row.content)
     record = envelope.record
     if type(envelope) is EdaAdmission:
@@ -238,19 +248,27 @@ def _summary(row):
         envelope = _envelope(row)
     except (ValueError, TypeError):
         raise service.Conflict('Investigation evidence is unavailable or changed') from None
+    if type(envelope) is local_status.LocalStatusAdmission:
+        domains = ['firmware']
+        native_id = local_store.native_investigation_id(envelope)
+    else:
+        domains = ([envelope.record.domain] if type(envelope) is EdaAdmission
+                   else sorted({item.domain for item in envelope.record.native_records}))
+        native_id = envelope.record.investigation_id
     result = dict(id=row.id, investigation_id=row.investigation_id, project_id=row.project_id,
         ordinal=row.ordinal, content_hash=row.content_hash, revision_id=row.revision_id,
         revision_hash=row.revision_hash, manifest_hash=row.manifest_hash, schema_version=row.schema_version,
         scope=row.scope, execution_status=row.execution_status, created_at=_utc(row.created_at),
-        domains=([envelope.record.domain] if type(envelope) is EdaAdmission else sorted({item.domain for item in envelope.record.native_records})),
-        native_investigation_id=envelope.record.investigation_id)
+        domains=domains, native_investigation_id=native_id)
     if type(envelope) is native.AdmissionEnvelopeV2:
         result['report_kind'] = envelope.record.report_kind
+    if type(envelope) is local_status.LocalStatusAdmission:
+        result['report_kind'] = 'firmware.local-status-report.v1'
     return result
 
 
 def _validated_summary(session, row):
-    if row.schema_version in ADMISSION_SCHEMAS[1:]:
+    if row.schema_version in (*ADMISSION_SCHEMAS[1:], local_store.SCHEMA_VERSION):
         _load(session, row)
     return _summary(row)
 
@@ -261,6 +279,8 @@ def _load(session, row):
         envelope, blobs, artifacts = _stored_inputs(session, row)
         if type(envelope) is EdaAdmission:
             return eda_store.load(session, row, envelope, blobs, artifacts)
+        if type(envelope) is local_status.LocalStatusAdmission:
+            return local_store.load(session, row, envelope, blobs, artifacts)
         record = envelope.record
         is_native = type(envelope) is native.AdmissionEnvelopeV2
         if is_native:
@@ -313,8 +333,11 @@ def persist_investigation(session, record, artifacts, *, authority, idempotency_
     if type(idempotency_key) is not str or not 1 <= len(idempotency_key) <= 128:
         raise ValueError('Bounded idempotency key required')
     is_eda = type(record) is EdaInvestigation
+    is_local = type(record) is local_status.LocalStatusInvestigation
     if is_eda:
         admitted, content = eda_store.admit(record, artifacts, authority)
+    elif is_local:
+        admitted, content = local_store.admit(record, artifacts, authority)
     else:
         admitted = records.admit_investigation(record, artifacts, authority=authority)
     is_native = type(admitted) is native.AdmittedNativeInvestigation
@@ -326,11 +349,15 @@ def persist_investigation(session, record, artifacts, *, authority, idempotency_
                 raise ValueError('Installed native validator implementation differs')
         except ValueError:
             raise service.Conflict('Installed native validator implementation is unavailable or differs') from None
-    record = admitted.envelope.record
-    if not is_eda:
-        content = records.serialize_investigation(admitted)
+    if not is_local:
+        record = admitted.envelope.record
+        if not is_eda:
+            content = records.serialize_investigation(admitted)
     digest = _digest(content)
-    project_id = record.candidate.project.project_id if is_eda else record.project_id
+    if is_local:
+        project_id = admitted.envelope.project_id
+    else:
+        project_id = record.candidate.project.project_id if is_eda else record.project_id
     _project(session, project_id)
     if is_native or is_eda:
         _native_project(session, project_id)
@@ -341,7 +368,9 @@ def persist_investigation(session, record, artifacts, *, authority, idempotency_
     session.expire_all()
     if is_native or is_eda:
         _native_project(session, project_id)
-    attempt_pairs = () if is_native or is_eda else tuple(zip(record.attempts, admitted.attempt_results))
+    if is_local:
+        local_store.require_owned_firmware_project(session, project_id)
+    attempt_pairs = () if is_native or is_eda or is_local else tuple(zip(record.attempts, admitted.attempt_results))
     contexts = []
     try:
         for binding, result in attempt_pairs:
@@ -368,9 +397,15 @@ def persist_investigation(session, record, artifacts, *, authority, idempotency_
             type(original) is native.AdmissionEnvelopeV2 and original.record.report_kind != record.report_kind or
             is_eda and original.record.domain != record.domain):
             raise service.Conflict('Investigation report family changed')
-        if original.record.investigation_id != admitted.envelope.record.investigation_id:
+        if is_local:
+            original_id = local_store.native_investigation_id(original)
+            next_id = local_store.native_investigation_id(admitted.envelope)
+        else:
+            original_id = original.record.investigation_id
+            next_id = admitted.envelope.record.investigation_id
+        if original_id != next_id:
             raise service.Conflict('Native investigation identity changed')
-        if is_native or is_eda:
+        if is_native or is_eda or is_local:
             _load(session, first)
         prior = session.scalar(select(InvestigationVersion).where(InvestigationVersion.investigation_id == parent.id, InvestigationVersion.admission_key == idempotency_key))
         if prior is not None:
@@ -383,8 +418,12 @@ def persist_investigation(session, record, artifacts, *, authority, idempotency_
         session.add(parent)
         session.flush()
     ordinal = (session.scalar(select(func.max(InvestigationVersion.ordinal)).where(InvestigationVersion.investigation_id == parent.id)) or 0) + 1
-    revision_id, revision_hash, manifest_hash = (eda_store.associations(admitted.envelope)[1:] if is_eda else
-        (record.revision_id, record.project_revision_ref.sha256, record.manifest_ref.sha256))
+    if is_eda:
+        revision_id, revision_hash, manifest_hash = eda_store.associations(admitted.envelope)[1:]
+    elif is_local:
+        revision_id, revision_hash, manifest_hash = local_store.associations(admitted.envelope)[1:]
+    else:
+        revision_id, revision_hash, manifest_hash = record.revision_id, record.project_revision_ref.sha256, record.manifest_ref.sha256
     row = InvestigationVersion(investigation_id=parent.id, project_id=project_id, ordinal=ordinal,
         admission_key=idempotency_key, schema_version=admitted.envelope.schema_version,
         revision_id=revision_id, revision_hash=revision_hash,
@@ -457,6 +496,10 @@ def version_view(session, investigation_id, version_id):
         return {**_summary(row), 'envelope': admitted.envelope.model_dump(mode='json'),
             'project_revision': admitted.envelope.record.candidate.project.model_dump(mode='json'),
             'execution_contexts': []}
+    if type(admitted) is local_status.AdmittedLocalStatus:
+        return {**_summary(row), 'envelope': admitted.envelope.model_dump(mode='json'),
+            'project_revision': admitted.project_revision.model_dump(mode='json'),
+            'native_report': admitted.report.model_dump(mode='json'), 'execution_contexts': []}
     if validator_policy.is_native_view(admitted):
         return {**_summary(row), 'envelope': admitted.envelope.model_dump(mode='json'),
             'project_revision': admitted.project_revision.model_dump(mode='json'),
