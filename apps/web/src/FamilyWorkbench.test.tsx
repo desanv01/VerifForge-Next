@@ -31,6 +31,19 @@ function mockApi(override?: (url:string,init?:RequestInit)=>unknown) {
 afterEach(()=>{cleanup();vi.restoreAllMocks();history.replaceState(null,'','/')})
 
 describe('family workbench',()=>{
+  it('recognizes a saved FIFO plan without defaults only when API identity binds it', () => {
+    const { target, schema_version, ...savedPlan } = createPlan(fifo, fifoContract, 0)
+    const campaign = {
+      ...saved, project_id: fifo.id, contract_id: fifo.contract_id, adapter_id: FIFO,
+      experiment_schema_version: '1', plan: savedPlan as SavedExperiment,
+    }
+    expect(campaignAdapter({ ...campaign, plan: { ...savedPlan, target, schema_version } as SavedExperiment })).toBe(FIFO)
+    expect(campaignAdapter(campaign)).toBe(FIFO)
+    expect(campaignAdapter({ ...campaign, experiment_schema_version: undefined })).toBeNull()
+    expect(campaignAdapter({ ...campaign, project_id: 'other' })).toBeNull()
+    expect(campaignAdapter({ ...campaign, plan: { ...savedPlan, schema_version } as SavedExperiment })).toBeNull()
+  })
+
   it('switches from FIFO to arithmetic semantics, resets acknowledgement, and submits an explicit drained arithmetic plan',async()=>{
     const calls=mockApi();mount();const user=userEvent.setup()
     await screen.findByText('FIFO behavior');await user.click(screen.getByRole('checkbox'))

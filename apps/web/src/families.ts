@@ -32,6 +32,12 @@ export function projectAdapter(project?: Project): string | null {
 export function campaignAdapter(campaign?: Campaign): string | null {
   if (!campaign) return null
   if ((!campaign.adapter_id || campaign.adapter_id === FIFO) && campaign.plan.target === 'fifo' && campaign.plan.schema_version === '1') return FIFO
+  // Saved FIFO requests can omit both defaults. The API reports the schema after validating the immutable record.
+  if (campaign.adapter_id === FIFO && campaign.experiment_schema_version === '1' &&
+      campaign.plan.target === undefined && campaign.plan.schema_version === undefined &&
+      campaign.contract_id === 'fifo-v1' && campaign.plan.contract_id === campaign.contract_id &&
+      campaign.plan.fixture_id === campaign.project_id &&
+      (campaign.project_id === 'fifo_correct' || campaign.project_id === 'fifo_reset_bug')) return FIFO
   if (campaign.adapter_id === ARITHMETIC && campaign.plan.target === 'arithmetic' && campaign.plan.schema_version === 'arithmetic.v1' && campaign.plan.adapter === ARITHMETIC && campaign.trace_schema === ARITHMETIC_TRACE_SCHEMA && campaign.trace_artifact === ARITHMETIC_TRACE_ARTIFACT) return ARITHMETIC
   if (campaign.adapter_id === AXI_LITE && campaign.trace_schema === AXI_TRACE_SCHEMA && campaign.trace_artifact === AXI_TRACE_ARTIFACT && validAxiPlan(campaign.plan) && campaign.project_id === campaign.plan.fixture_id && campaign.contract_id === campaign.plan.contract_id) return AXI_LITE
   return null
