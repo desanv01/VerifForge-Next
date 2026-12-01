@@ -1,5 +1,5 @@
 import { InvestigationError } from './engineeringInvestigationApi'
-import type { VersionSummary } from './engineeringInvestigationApi'
+import type { LocalStatusInvestigationDetail, LocalStatusRun, Reference, VersionSummary } from './engineeringInvestigationApi'
 
 function invalid(): never { throw new InvestigationError(0, 'Investigation projection is invalid or belongs to another immutable version. No projection evidence was interpreted.') }
 export function object(v: unknown): Record<string, unknown> { if (!v || typeof v !== 'object' || Array.isArray(v)) invalid(); return v as Record<string, unknown> }
@@ -173,6 +173,7 @@ export function parseSystem(raw: unknown) {
 }
 export type DomainProjection = ReturnType<typeof parseVivadoProjection> | ReturnType<typeof parseKicad> | ReturnType<typeof parseFamilySet> | ReturnType<typeof parseSystem>
 export function parseProjection(raw: unknown, selected: VersionSummary) {
+  if (selected.schemaVersion === 'engineering.admission.v4') invalid()
   const o = object(raw)
   enumeration(o.schema_version, ['engineering.projection.v1']); enumeration(o.scope, ['recorded_import']); enumeration(o.execution_status, ['not_run'])
   if (o.project_id !== selected.projectId || o.investigation_id !== selected.investigationId || o.version_id !== selected.id || hash(o.content_hash) !== selected.contentHash) invalid()
@@ -191,3 +192,115 @@ export function parseProjection(raw: unknown, selected: VersionSummary) {
   if(selected.schemaVersion==='engineering.admission.v3'&&projections.some(p=>p.domain!==selected.domains[0]))invalid()
   return { projections, gaps: array(o.gaps, v => text(v, 512), 64) }
 }
+
+function exactStatus(raw: unknown, keys: readonly string[]) {
+  const row = object(raw)
+  if (Object.keys(row).length !== keys.length || keys.some(key => !Object.hasOwn(row, key))) invalid()
+  return row
+}
+
+function boundStatusReference(raw: unknown, admitted: Reference) {
+  const row = exactStatus(raw, ['artifact_id', 'revision_id', 'attempt_id', 'sha256'])
+  if (row.artifact_id !== admitted.artifactId || row.revision_id !== admitted.revisionId ||
+      row.attempt_id !== admitted.attemptId || row.sha256 !== admitted.sha256) invalid()
+  return admitted
+}
+
+function statusMmio(raw: unknown, expectedCount: number) {
+  const transfers = array(raw, v => {
+    const row = exactStatus(v, ['index', 'bus_sequence', 'cycle', 'address', 'write_strobes', 'write_data', 'read_data'])
+    const address = u32(row.address)
+    if (![0x40000000, 0x40000004, 0x40000008, 0x4000000c].includes(address)) invalid()
+    return { index: integer(row.index, 8), busSequence: integer(row.bus_sequence, 65535),
+      cycle: integer(row.cycle, 200000), address, writeStrobes: integer(row.write_strobes, 15),
+      writeData: u32(row.write_data), readData: u32(row.read_data) }
+  }, 9)
+  if (transfers.length !== expectedCount || transfers.some((row, i) => row.index !== i ||
+      (i > 0 && (row.busSequence <= transfers[i - 1].busSequence || row.cycle <= transfers[i - 1].cycle)))) invalid()
+  return transfers
+}
+
+function badStatusWitness(conflict: unknown, signature: unknown, transfers: ReturnType<typeof statusMmio>) {
+  const first = exactStatus(conflict, ['requirement_id', 'mmio_sequence', 'bus_sequence', 'cycle',
+    'expected_address', 'observed_address', 'expected_probe', 'observed_probe'])
+  const [write, probe] = transfers.slice(2)
+  const requirement = 'FIRMWARE_STATUS_ADDRESS', expectedAddress = 0x40000004, observedAddress = 0x40000008
+  const expectedProbe = 0x55667788, observedProbe = 0
+  if (first.requirement_id !== requirement || first.mmio_sequence !== write.index || first.cycle !== write.cycle ||
+      first.bus_sequence !== write.busSequence || first.expected_address !== expectedAddress ||
+      first.observed_address !== observedAddress || first.expected_probe !== expectedProbe ||
+      first.observed_probe !== observedProbe || write.cycle !== 95 || write.busSequence !== 31 ||
+      write.address !== observedAddress || write.writeStrobes !== 15 || write.writeData !== expectedProbe ||
+      probe.address !== expectedAddress || probe.writeStrobes !== 0 || probe.readData !== observedProbe) invalid()
+  const s = exactStatus(signature, ['requirement_id', 'failure_class', 'first_cycle', 'expected', 'observed', 'signature_hash'])
+  const failureClass = 'firmware.status_offset'
+  if (s.requirement_id !== requirement || s.failure_class !== failureClass || s.first_cycle !== write.cycle ||
+      s.expected !== `{"address": ${expectedAddress}, "probe": ${expectedProbe}}` ||
+      s.observed !== `{"address": ${observedAddress}, "probe": ${observedProbe}}`) invalid()
+  return { requirement, failureClass, signatureHash: hash(s.signature_hash), mmioIndex: write.index,
+    busSequence: write.busSequence, cycle: write.cycle, expectedAddress, observedAddress, expectedProbe, observedProbe }
+}
+
+const statusProjectionRefs = ['execution.json', 'independent-checker-result', 'observation.json',
+  'firmware.elf', 'firmware.bin', 'registers.h'] as const
+function statusProjectionCase(raw: unknown, admitted: LocalStatusRun) {
+  const row = exactStatus(raw, ['label', 'external_run_id', 'producer_execution_status', 'design_verdict',
+    'identity', 'mmio', 'first_conflict', 'failure_signature', 'replay_of_execution', 'artifacts'])
+  if (row.label !== admitted.label || row.external_run_id !== admitted.externalRunId ||
+      row.producer_execution_status !== admitted.producerExecutionStatus || row.design_verdict !== admitted.designVerdict) invalid()
+  const identity = exactStatus(row.identity, ['source_hash', 'checker_hash', 'contract_hash', 'experiment_hash', 'environment_hash'])
+  if (identity.source_hash !== admitted.identity.source || identity.checker_hash !== admitted.identity.checker ||
+      identity.contract_hash !== admitted.identity.contract || identity.experiment_hash !== admitted.identity.experiment ||
+      identity.environment_hash !== admitted.identity.environment) invalid()
+  if (admitted.replayOfExecution) boundStatusReference(row.replay_of_execution, admitted.replayOfExecution)
+  else if (row.replay_of_execution !== null) invalid()
+  const refs = exactStatus(row.artifacts, statusProjectionRefs)
+  const artifacts = Object.fromEntries(statusProjectionRefs.map(name => [
+    name, boundStatusReference(refs[name], admitted.artifacts[name]),
+  ])) as Record<typeof statusProjectionRefs[number], Reference>
+
+  const restored = admitted.designVerdict === 'pass_within_scope'
+  const mmio = statusMmio(row.mmio, restored ? 9 : 4)
+  if (restored && (row.first_conflict !== null || row.failure_signature !== null ||
+      mmio[2].address !== 0x40000004 || mmio[2].writeStrobes !== 15 || mmio[2].writeData !== 0x55667788 ||
+      mmio[3].address !== 0x40000004 || mmio[3].writeStrobes !== 0 || mmio[3].readData !== 0x55667788 ||
+      mmio[5].address !== 0x40000008 || mmio[5].writeStrobes !== 0b0010)) invalid()
+  return { label: admitted.label, externalRunId: admitted.externalRunId,
+    producerExecutionStatus: admitted.producerExecutionStatus, designVerdict: admitted.designVerdict,
+    identity: admitted.identity, replayOfExecution: admitted.replayOfExecution, artifacts, mmio,
+    firstConflict: restored ? null : badStatusWitness(row.first_conflict, row.failure_signature, mmio) }
+}
+
+/** Only a v4 detail whose wire digest was checked can bind the local STATUS projection. */
+export function parseLocalStatusProjection(raw: unknown, detail: LocalStatusInvestigationDetail) {
+  const o = exactStatus(raw, ['schema_version', 'project_id', 'investigation_id', 'version_id', 'content_hash',
+    'scope', 'execution_status', 'projections', 'gaps'])
+  if (detail.kind !== 'local-status' || detail.schemaVersion !== 'engineering.admission.v4' ||
+      o.schema_version !== 'engineering.projection.v1' || o.project_id !== detail.projectId ||
+      o.investigation_id !== detail.investigationId || o.version_id !== detail.id || o.content_hash !== detail.contentHash ||
+      o.scope !== 'recorded_import' || o.execution_status !== 'not_run') invalid()
+  array(o.gaps, v => text(v, 512), 0)
+  const projections = array(o.projections, v => exactStatus(v, ['domain', 'schema_version', 'data']), 1)
+  if (projections.length !== 1 || projections[0].domain !== 'firmware' ||
+      projections[0].schema_version !== 'firmware.local-status-investigation.v1') invalid()
+  const p = exactStatus(projections[0].data, ['origin', 'operation', 'new_execution', 'cases', 'correction',
+    'source_generation_ancestry', 'physical_authority'])
+  if (p.origin !== detail.origin || p.operation !== detail.operation || p.new_execution !== detail.newExecution ||
+      p.source_generation_ancestry !== detail.sourceGenerationAncestry || p.physical_authority !== detail.physicalAuthority) invalid()
+  const rawCases = array(p.cases, object, 4)
+  if (rawCases.length !== 4 || detail.runs.length !== 4) invalid()
+  const runs = rawCases.map((row, i) => statusProjectionCase(row, detail.runs[i]))
+  for (const [original, replay] of [[runs[0], runs[2]], [runs[1], runs[3]]]) {
+    if (JSON.stringify(original.mmio) !== JSON.stringify(replay.mmio) ||
+        JSON.stringify(original.firstConflict) !== JSON.stringify(replay.firstConflict)) invalid()
+  }
+  const c = exactStatus(p.correction, ['before_header', 'restored_header', 'diff'])
+  const correction = { beforeHeader: boundStatusReference(c.before_header, detail.correction.beforeHeader),
+    restoredHeader: boundStatusReference(c.restored_header, detail.correction.restoredHeader),
+    diff: boundStatusReference(c.diff, detail.correction.diff) }
+  return { kind: 'local-status' as const, domain: 'firmware' as const, origin: detail.origin,
+    operation: detail.operation, newExecution: detail.newExecution, runs, correction,
+    sourceGenerationAncestry: detail.sourceGenerationAncestry, physicalAuthority: detail.physicalAuthority }
+}
+
+export type LocalStatusProjection = ReturnType<typeof parseLocalStatusProjection>
