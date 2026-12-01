@@ -104,10 +104,14 @@ def create_app(engine=None, *, initialize_catalog=True, artifact_root=None,
             session.execute(text("SELECT 1"))
         from veriforge.core.artifacts import EVIDENCE_ADAPTERS
         from veriforge.core.investigations import ADMISSION_SCHEMAS, NATIVE_REPORT_KINDS
+        from veriforge.core.local_status_investigations import local_status_review_available
         repair_policy = repair_binding.policy()
-        return {"status": "ok", "mode": "local", "execution": "separate_worker", "model": "not_integrated", "evidence_api": "1", "investigation_api": "1", "investigation_admission_schemas": list(ADMISSION_SCHEMAS), "investigation_report_kinds": list(NATIVE_REPORT_KINDS), "evidence_adapters": sorted(EVIDENCE_ADAPTERS), "planner_api": "1", "planner_admission_enabled": planner_policy.enabled,
+        health = {"status": "ok", "mode": "local", "execution": "separate_worker", "model": "not_integrated", "evidence_api": "1", "investigation_api": "1", "investigation_admission_schemas": list(ADMISSION_SCHEMAS), "investigation_report_kinds": list(NATIVE_REPORT_KINDS), "evidence_adapters": sorted(EVIDENCE_ADAPTERS), "planner_api": "1", "planner_admission_enabled": planner_policy.enabled,
             "repair_api": "1", "repair_admission_enabled": bool(repair_policy.enabled and repair_policy.runtime_configured and repair_policy.runtime_identity and repair_binding.running() == 'RUNNING'),
             "repair_families": ["arithmetic", "axi_lite"]}
+        if local_status_review_available():
+            health["investigation_local_status_enabled"] = True
+        return health
 
     @app.get("/api/projects")
     def projects():

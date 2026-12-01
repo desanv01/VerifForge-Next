@@ -127,6 +127,12 @@ def local_status_review_lifetime(raw: bytes, *, reviewed_sha256: str):
                 _active_lease = None
 
 
+def local_status_review_available():
+    """Report only this application's active, startup-authorized review scope."""
+    lease = _scoped_review.get()
+    with _review_lock:
+        return lease is not None and lease is _active_lease
+
 def decode(raw: bytes):
     return local.decode_local_status(raw)
 
