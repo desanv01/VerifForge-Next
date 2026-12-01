@@ -18,14 +18,14 @@ A local engineering workbench for checking hardware and firmware behavior. Turn 
 
 ## Project status
 
-Engineering snapshot as of **28 November 2026 (Malaysia time)**. The current milestone is one qualified local path from an exact design and stimulus to a checked result, replay, candidate comparison and workbench readback.
+Engineering snapshot as of **1 December 2026 (Malaysia time)**. The current milestone is a qualified local path from an exact design and stimulus to a checked result, replay, candidate comparison and Workbench readback.
 
 | Area | Evidence and current boundary |
 | --- | --- |
-| RTL and planner | Retained native FIFO, arithmetic and bounded AXI-Lite results. The [recorded planner chain](docs/evidence/planner/2026-11-05/README.md) ran one 17-cycle FIFO proposal and used checked feedback to request a 13-cycle follow-up, which remained unexecuted. Trusted runtime and durable arithmetic or AXI repair qualification are open. |
-| RISC-V and firmware | Retained [four-case RISC-V comparison](docs/evidence/riscv/2026-10-31/README.md) and [firmware/MMIO witness and saved-program replay](docs/evidence/firmware/2026-10-30/README.md). Current application admission and browser readback are open. |
-| Vivado and KiCad | Retained Vivado synthesis and routed characterization. The successor merged the [KiCad lock-handling fix](https://github.com/desanv01/VerifForge-Next/pull/13) and [exact evidence checkout rules](https://github.com/desanv01/VerifForge-Next/pull/14). Requirements-backed Vivado comparison and complete native KiCad exports remain open. |
-| Workbench and cross-domain checks | The [browser launch preflight](https://github.com/desanv01/VerifForge-Next/pull/15) was reviewed and passed CI at the snapshot. Actual browser acceptance, an independently sourced cross-domain correction, recovery and measured evaluation remain open. |
+| RTL and planner | A durable FIFO case completed through PostgreSQL and RQ with an independent checker verdict. The recorded planner chain ran one 17-cycle FIFO proposal and requested a 13-cycle follow-up that remains unexecuted. All six inert repair infrastructure rehearsals passed. A full ordinary repair remains open. [Planner chain](docs/evidence/planner/2026-11-05/README.md) |
+| RISC-V and firmware | Native firmware STATUS runs reproduced the seeded mismatch, verified the restoration, and matched two saved-program replays to their own parents. One reviewed cohort passed local PostgreSQL and API readback. Standalone Spike and connected STATUS browser acceptance remain open. [PostgreSQL qualification](https://github.com/desanv01/VerifForge-Next/pull/37) |
+| Vivado and KiCad | Retained Vivado synthesis and routed characterization, and verified a scoped Vivado admission and registration cycle in PostgreSQL. Requirements-backed licensed comparison and complete native KiCad exports remain open. [Vivado qualification](https://github.com/desanv01/VerifForge-Next/pull/32) · [KiCad lock handling](https://github.com/desanv01/VerifForge-Next/pull/13) |
+| Workbench and cross-domain checks | Connected Chromium rendered the 18-cycle FIFO trace, opened the terminal event by keyboard and downloaded the exact stimulus. Owner-side response correlation remains open. The reviewed STATUS view and optional portable ZIP route are merged. Live ZIP and browser qualification remain open. [FIFO trace fix](https://github.com/desanv01/VerifForge-Next/pull/40) · [STATUS view](https://github.com/desanv01/VerifForge-Next/pull/39) · [Portable export](https://github.com/desanv01/VerifForge-Next/pull/41) |
 
 The [support matrix](docs/project/SUPPORT_MATRIX.md) describes supported configurations and the separate Import, Execute and Repair gates. The [recorded examples](docs/project/DEMO.md) explain what each result establishes.
 
