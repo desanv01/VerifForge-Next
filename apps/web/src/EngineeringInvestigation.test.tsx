@@ -43,6 +43,31 @@ function mount(project = 'project-a') {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe('engineering investigation read-only workbench (mock HTTP)', () => {
+
+  it('selects reviewed local STATUS explicitly and discards it after capability withdrawal', async () => {
+    let localStatusAvailable = true
+    const f = fixture()
+    const request = mockHttp(f, url => {
+      if (url === '/api/health') {
+        return json({ status: 'ok', investigation_api: '1', ...(localStatusAvailable ? { investigation_local_status_enabled: true } : {}) })
+      }
+      if (url.endsWith('&admission_schema=local_status')) return json({ items: [], next_cursor: null })
+    })
+    mount()
+    const choice = await screen.findByRole('button', { name: 'Local firmware STATUS evidence' })
+    expect(choice).toHaveAttribute('aria-pressed', 'false')
+    expect(request.mock.calls.some(([url]) => String(url).endsWith('&admission_schema=local_status'))).toBe(false)
+
+    await userEvent.click(choice)
+    await screen.findByText('No investigations on this page')
+    expect(choice).toHaveAttribute('aria-pressed', 'true')
+    expect(request.mock.calls.some(([url]) => String(url).endsWith('&admission_schema=local_status'))).toBe(true)
+
+    localStatusAvailable = false
+    await userEvent.click(screen.getByRole('button', { name: 'Check native view availability' }))
+    await waitFor(() => expect(choice).not.toBeInTheDocument())
+    await screen.findByRole('link', { name: 'Download source' })
+  })
   it('shows project identity, scoped relations and exact version downloads without native/private text or mutation controls', async () => {
     const f = fixture(), fetch = mockHttp(f); mount()
     const link = await screen.findByRole('link', { name: 'Download source' })

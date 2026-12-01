@@ -1,11 +1,12 @@
 import { useEffect, useId, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { humanize } from './api'
-import { artifactHref, identifier, investigationGet, parseArtifacts, parseDetail, parseEdaDetail, parseInvestigations, parseVersions, parseInvestigationCapabilities, parseNativeDetail, referenceKey, versionPath } from './engineeringInvestigationApi'
+import { artifactHref, identifier, investigationGet, parseArtifacts, parseDetail, parseEdaDetail, parseInvestigations, parseVersions, parseInvestigationCapabilities, parseLocalStatusDetail, parseNativeDetail, referenceKey, versionPath } from './engineeringInvestigationApi'
 import type { Artifact, Investigation, InvestigationDetail, Reference, VersionSummary, DiscoveryMode } from './engineeringInvestigationApi'
 import { NativeToolInvestigation } from './NativeToolInvestigation'
 import { DomainEvidenceNavigator } from './DomainEvidenceNavigator'
 import { InvestigationProjection } from './InvestigationProjection'
+import { LocalStatusInvestigation } from './LocalStatusInvestigation'
 import { EdaInvestigation } from './EdaInvestigation'
 import { EdaRepairInvestigation } from './EdaRepairInvestigation'
 
@@ -27,22 +28,55 @@ export function EngineeringInvestigation({ projectId }: { projectId: string }) {
 }
 function InvestigationCapability({ projectId }: { projectId: string }) {
   const [scope] = useState(() => crypto.randomUUID())
-  const health = useQuery({ queryKey: ['native-investigation-health', projectId, scope], queryFn: ({ signal }) => investigationGet('/health', parseInvestigationCapabilities, signal), retry: false, gcTime: 0, staleTime: 0, refetchOnMount: 'always', refetchInterval: 15000 })
-  // Old runtimes retain v1 discovery. Only a fresh closed capability union can
-  // select all; a revoked or failed marker cannot keep a cached native view.
-  const mode: DiscoveryMode = health.isSuccess && health.isFetchedAfterMount && health.data.mode === 'all' ? 'all' : 'v1'
+  const [localStatusSelected, setLocalStatusSelected] = useState(false)
+  const health = useQuery({
+    queryKey: ['native-investigation-health', projectId, scope],
+    queryFn: ({ signal }) => investigationGet('/health', parseInvestigationCapabilities, signal),
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchInterval: 15000,
+  })
+  const capability = health.isSuccess && health.isFetchedAfterMount ? health.data : undefined
+  const localStatusEnabled = capability?.localStatusEnabled === true
+  const mode: DiscoveryMode = localStatusSelected && localStatusEnabled ? 'local_status' : capability?.mode ?? 'v1'
   const active = mode === 'v1' || !health.isFetching
-  return <><p className="meta">{mode === 'all' ? health.isFetching ? 'Revalidating native recorded-view capability…' : 'Native recorded views supported. This capability does not establish tool or model readiness.' : 'Using v1 recorded views. Native views require a fresh, supported capability response.'} <button disabled={health.isFetching} onClick={() => void health.refetch()}>Check native view availability</button></p><ProjectInvestigations key={`${scope}:${mode}`} projectId={projectId} mode={mode} scope={scope} active={active}/></>
+
+  useEffect(() => {
+    if (!health.isFetching && !localStatusEnabled) setLocalStatusSelected(false)
+  }, [health.isFetching, localStatusEnabled])
+
+  let availability = 'Using v1 recorded views. Native views require a fresh, supported capability response.'
+  if (mode === 'all' && health.isFetching) availability = 'Revalidating native recorded-view capability…'
+  else if (mode === 'local_status' && health.isFetching) availability = 'Revalidating local STATUS access…'
+  else if (mode === 'all') availability = 'Native recorded views supported. This capability does not establish tool or model readiness.'
+  else if (mode === 'local_status') availability = 'Reviewed local firmware STATUS evidence is available.'
+
+  return <>
+    <div className="actions" role="group" aria-label="Recorded evidence controls">
+      <p className="meta">{availability}</p>
+      <button disabled={health.isFetching} onClick={() => void health.refetch()}>Check native view availability</button>
+      {localStatusEnabled && <button type="button" aria-pressed={mode === 'local_status'} disabled={health.isFetching}
+        onClick={() => setLocalStatusSelected(selected => !selected)}>Local firmware STATUS evidence</button>}
+    </div>
+    <ProjectInvestigations key={`${scope}:${mode}`} projectId={projectId} mode={mode} scope={scope} active={active}/>
+  </>
 }
+
+function discoverySelector(mode: DiscoveryMode) {
+  return mode === 'v1' ? '' : `&admission_schema=${mode}`
+}
+
 function ProjectInvestigations({ projectId, mode, scope, active }: { projectId: string; mode: DiscoveryMode; scope: string; active: boolean }) {
   const uid = useId(), client = useQueryClient()
   const base = ['engineering-investigations', projectId, scope, mode]
   const [pages, setPages] = useState(['']), [selectedId, setSelectedId] = useState('')
   const [version, setVersion] = useState<VersionSummary | null>(null)
   const after = pages.at(-1)!
-  const query = useQuery({ queryKey: [...base, 'list', after], queryFn: ({ signal }) => investigationGet(`/projects/${encodeURIComponent(projectId)}/investigations?after=${encodeURIComponent(after)}&limit=20${mode === 'all' ? '&admission_schema=all' : ''}`, v => {
+  const query = useQuery({ queryKey: [...base, 'list', after], queryFn: ({ signal }) => investigationGet(`/projects/${encodeURIComponent(projectId)}/investigations?after=${encodeURIComponent(after)}&limit=20${discoverySelector(mode)}`, v => {
     const page = parseInvestigations(v, projectId, mode)
-    if (page.items.length > 20 || (mode === 'all' && (page.items.some((item,i) => item.id <= (i ? page.items[i-1].id : after)) || (page.next !== null && (page.items.length !== 20 || page.next !== page.items.at(-1)?.id))))) throw new Error('Invalid investigation pagination.')
+    if (page.items.length > 20 || (mode !== 'v1' && (page.items.some((item,i) => item.id <= (i ? page.items[i-1].id : after)) || (page.next !== null && (page.items.length !== 20 || page.next !== page.items.at(-1)?.id))))) throw new Error('Invalid investigation pagination.')
     return page
   }, signal), enabled: active, retry: false, gcTime: 0, refetchOnMount: 'always' })
   const selected = query.data?.items.find(item => item.id === selectedId) ?? (!selectedId ? query.data?.items[0] : undefined)
@@ -62,9 +96,9 @@ function ProjectInvestigations({ projectId, mode, scope, active }: { projectId: 
 function InvestigationVersions({ investigation, mode, base, chosen, choose }: { investigation: Investigation; mode: DiscoveryMode; base: string[]; chosen: VersionSummary | null; choose: (version: VersionSummary) => void }) {
   const uid = useId(), [pages, setPages] = useState([0])
   const after = pages.at(-1)!, selected = chosen ?? investigation.latest
-  const query = useQuery({ queryKey: [...base, 'versions', after], queryFn: ({ signal }) => investigationGet(`/investigations/${encodeURIComponent(investigation.id)}/versions?after=${after}&limit=20${mode === 'all' ? '&admission_schema=all' : ''}`, v => {
+  const query = useQuery({ queryKey: [...base, 'versions', after], queryFn: ({ signal }) => investigationGet(`/investigations/${encodeURIComponent(investigation.id)}/versions?after=${after}&limit=20${discoverySelector(mode)}`, v => {
     const page = parseVersions(v, investigation.projectId, investigation.id, mode)
-    if (page.items.length > 20 || (mode === 'all' && (page.items.some(row => row.ordinal <= after || row.schemaVersion !== investigation.latest.schemaVersion || row.reportKind !== investigation.latest.reportKind) || (page.next !== null && (page.items.length !== 20 || page.next !== page.items.at(-1)?.ordinal))))) throw new Error('Invalid immutable version history.')
+    if (page.items.length > 20 || (mode !== 'v1' && (page.items.some(row => row.ordinal <= after || row.schemaVersion !== investigation.latest.schemaVersion || row.reportKind !== investigation.latest.reportKind) || (page.next !== null && (page.items.length !== 20 || page.next !== page.items.at(-1)?.ordinal))))) throw new Error('Invalid immutable version history.')
     return page
   }, signal), retry: false, gcTime: 0, refetchOnMount: 'always' })
   const options = [selected, ...(query.data?.items.filter(v => v.id !== selected.id) ?? [])]
@@ -81,9 +115,11 @@ function VersionDetail({ selected, base }: { selected: VersionSummary; base: str
   const client = useQueryClient()
   const query = useQuery({ queryKey: [...base, 'detail', selected.contentHash], queryFn: async ({ signal }) => {
     const path = versionPath(selected.investigationId, selected.id)
-    const detail = selected.schemaVersion==='engineering.admission.v3'
-      ? await investigationGet(path,v=>parseEdaDetail(v,selected),signal)
-      : await investigationGet(path, v => selected.reportKind ? parseNativeDetail(v, selected) : parseDetail(v, selected), signal)
+    const detail = await investigationGet(path, async value => {
+      if (selected.schemaVersion === 'engineering.admission.v4') return parseLocalStatusDetail(value, selected)
+      if (selected.schemaVersion === 'engineering.admission.v3') return parseEdaDetail(value, selected)
+      return selected.reportKind ? parseNativeDetail(value, selected) : parseDetail(value, selected)
+    }, signal)
     const artifacts = await investigationGet(`${path}/artifacts`, v => parseArtifacts(v, detail), signal)
     return { detail, artifacts }
   }, retry: false })
@@ -96,6 +132,9 @@ function VersionDetail({ selected, base }: { selected: VersionSummary; base: str
   }, [query.isError, client, ...base]) // base is a fixed-length immutable route key.
   if (query.isFetching || query.isPending) return <div className="panel"><Loading label="Validating recorded version…" /></div>
   if (query.isError) return <Failure error={query.error} retry={() => void query.refetch()} />
+  if ('kind' in query.data.detail && query.data.detail.kind === 'local-status') {
+    return <LocalStatusInvestigation detail={query.data.detail} artifacts={query.data.artifacts}/>
+  }
   return <><InvestigationProjection key={`projection:${selected.id}:${selected.contentHash}`} selected={selected} artifacts={query.data.artifacts}/>{'kind' in query.data.detail ? query.data.detail.kind==='eda' ? <><EdaInvestigation detail={query.data.detail} artifacts={query.data.artifacts}/><EdaRepairInvestigation original={selected}/></> : <NativeToolInvestigation key={`${selected.id}:${selected.contentHash}`} detail={query.data.detail} artifacts={query.data.artifacts}/> : <EvidenceDetail detail={query.data.detail} artifacts={query.data.artifacts} />}</>
 }
 function EvidenceDetail({ detail, artifacts }: { detail: InvestigationDetail; artifacts: Artifact[] }) {

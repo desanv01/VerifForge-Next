@@ -24,14 +24,22 @@ export interface Reference { artifactId: string; revisionId: string; attemptId: 
 function reference(v: unknown): Reference { const o = obj(v); return { artifactId: identifier(o.artifact_id), revisionId: identifier(o.revision_id), attemptId: o.attempt_id === null ? null : identifier(o.attempt_id), sha256: hash(o.sha256) } }
 export const referenceKey = (r: Reference) => JSON.stringify([r.artifactId, r.revisionId, r.attemptId])
 function equalRef(a: Reference, b: Reference) { return referenceKey(a) === referenceKey(b) && a.sha256 === b.sha256 }
-export type DiscoveryMode = 'v1' | 'all'
+export type DiscoveryMode = 'v1' | 'all' | 'local_status'
 export type NativeReportKind = 'riscv.recorded-report.v1' | 'firmware.recorded-report.v1' | 'riscv.recorded-report.v2'
-export interface VersionSummary { id: string; investigationId: string; projectId: string; ordinal: number; contentHash: string; revisionId: string; revisionHash: string; manifestHash: string; createdAt: string; domains: string[]; nativeId: string; schemaVersion?: 'engineering.admission.v1' | 'engineering.admission.v2' | 'engineering.admission.v3'; reportKind?: NativeReportKind }
+const localStatusSchema = 'engineering.admission.v4' as const
+const localStatusReportKind = 'firmware.local-status-report.v1' as const
+export interface VersionSummary { id: string; investigationId: string; projectId: string; ordinal: number; contentHash: string; revisionId: string; revisionHash: string; manifestHash: string; createdAt: string; domains: string[]; nativeId: string; schemaVersion?: 'engineering.admission.v1' | 'engineering.admission.v2' | 'engineering.admission.v3' | typeof localStatusSchema; reportKind?: NativeReportKind | typeof localStatusReportKind }
+export interface LocalStatusVersionSummary extends VersionSummary {
+  schemaVersion: typeof localStatusSchema
+  reportKind: typeof localStatusReportKind
+  domains: ['firmware']
+}
 export interface Investigation { id: string; projectId: string; createdAt: string; latest: VersionSummary }
 export interface Page<T, C> { items: T[]; next: C | null }
 function summary(v: unknown, projectId: string, investigationId?: string, mode: DiscoveryMode = 'v1'): VersionSummary {
   const o = obj(v); literal(o.project_id, projectId); if (investigationId) literal(o.investigation_id, investigationId)
   literal(o.scope, 'recorded_import'); literal(o.execution_status, 'not_run')
+  if (mode === 'local_status') return localStatusSummary(o, projectId)
   const schemaVersion = one(o.schema_version, mode === 'all' ? ['engineering.admission.v1', 'engineering.admission.v2', 'engineering.admission.v3'] as const : ['engineering.admission.v1'] as const)
   const reportKind = schemaVersion === 'engineering.admission.v2' ? one(o.report_kind, nativeKinds) : undefined
   const parsedDomains = unique(list(o.domains, 6, v => one(v, domains)), v => v)
@@ -39,14 +47,34 @@ function summary(v: unknown, projectId: string, investigationId?: string, mode: 
   if (reportKind && (parsedDomains.length !== 1 || parsedDomains[0] !== (reportKind === 'firmware.recorded-report.v1' ? 'firmware' : 'riscv'))) invalid()
   return { id: identifier(o.id), investigationId: identifier(o.investigation_id), projectId, ordinal: num(o.ordinal, Number.MAX_SAFE_INTEGER, 1), contentHash: hash(o.content_hash), revisionId: identifier(o.revision_id), revisionHash: hash(o.revision_hash), manifestHash: hash(o.manifest_hash), createdAt: date(o.created_at), domains: parsedDomains, nativeId: identifier(o.native_investigation_id), schemaVersion, ...(reportKind ? { reportKind } : {}) }
 }
+function parent(v: unknown, projectId: string, mode: DiscoveryMode): Investigation {
+  const row = mode === 'local_status' ? exact(v, ['id', 'project_id', 'created_at', 'latest_version']) : obj(v)
+  literal(row.project_id, projectId)
+  const id = identifier(row.id)
+  if (mode === 'local_status') exact(row.latest_version, summaryFields)
+  return { id, projectId, createdAt: date(row.created_at), latest: summary(row.latest_version, projectId, id, mode) }
+}
+export function parseLocalStatusInvestigation(v: unknown, projectId: string, investigationId: string): Investigation {
+  const result = parent(v, projectId, 'local_status')
+  literal(result.id, investigationId)
+  return result
+}
 export function parseInvestigations(v: unknown, projectId: string, mode: DiscoveryMode = 'v1'): Page<Investigation, string> {
-  const o = obj(v)
-  return { items: unique(list(o.items, 50, v => { const row = obj(v); literal(row.project_id, projectId); const id = identifier(row.id); return { id, projectId, createdAt: date(row.created_at), latest: summary(row.latest_version, projectId, id, mode) } }), v => v.id), next: o.next_cursor === null ? null : identifier(o.next_cursor) }
+  const o = mode === 'local_status' ? exact(v, ['items', 'next_cursor']) : obj(v)
+  const items = unique(list(o.items, 50, v => parent(v, projectId, mode)), v => v.id)
+  const next = o.next_cursor === null ? null : identifier(o.next_cursor)
+  if (mode === 'local_status' && (items.some((row, i) => i > 0 && row.id <= items[i - 1].id) ||
+      (next !== null && next !== items.at(-1)?.id))) invalid()
+  return { items, next }
 }
 export function parseVersions(v: unknown, projectId: string, investigationId: string, mode: DiscoveryMode = 'v1'): Page<VersionSummary, number> {
-  const o = obj(v), items = unique(list(o.items, 50, v => summary(v, projectId, investigationId, mode)), v => v.id)
+  const o = mode === 'local_status' ? exact(v, ['items', 'next_cursor']) : obj(v)
+  const items = unique(list(o.items, 50, v => summary(
+    mode === 'local_status' ? exact(v, summaryFields) : v, projectId, investigationId, mode)), v => v.id)
   if (items.some((row, i) => i > 0 && row.ordinal <= items[i - 1].ordinal)) invalid()
-  return { items, next: o.next_cursor === null ? null : num(o.next_cursor, Number.MAX_SAFE_INTEGER, 1) }
+  const next = o.next_cursor === null ? null : num(o.next_cursor, Number.MAX_SAFE_INTEGER, 1)
+  if (mode === 'local_status' && next !== null && next !== items.at(-1)?.ordinal) invalid()
+  return { items, next }
 }
 export interface Artifact extends Reference { id: string; size: number; roles: string[] }
 interface ArtifactIdentity extends Reference { size: number; roles: string[] }
@@ -118,7 +146,8 @@ export function parseDetail(v: unknown, selected: VersionSummary): Investigation
   // Raw bridge/native payloads and free-form reasons never enter UI state.
   return { ...s, configurationHash, sources, artifacts, totalBytes, facts, relations, unresolvedComparisons, contexts, bridgeFamily, bridgeCheckerHash, manifestReview: one(m.review_state, ['draft', 'reviewed']) }
 }
-export function parseArtifacts(v: unknown, detail: InvestigationDetail | NativeInvestigationDetail | EdaInvestigationDetail): Artifact[] {
+export function parseArtifacts(v: unknown, detail: InvestigationDetail | NativeInvestigationDetail | EdaInvestigationDetail | LocalStatusInvestigationDetail): Artifact[] {
+  if (detail.schemaVersion === localStatusSchema) return parseLocalStatusArtifacts(v, detail)
   const items = unique(list(obj(v).items, 256, v => {
     const o = obj(v); literal(o.media_type, 'application/octet-stream')
     return { ...reference(o), id: identifier(o.id), size: num(o.size_bytes, 1048576), roles: unique(list(o.roles, detail.reportKind ? 12 : 10, v => one(v, detail.schemaVersion === 'engineering.admission.v3' ? ['eda_evidence'] : detail.reportKind ? nativeRoles : roles)), v => v) }
@@ -227,13 +256,16 @@ function safePath(v: unknown): string {
   if (s.startsWith('/') || s.includes('\\') || s.includes(':') || /[\x00-\x1f\x7f]/.test(s) || s.split('/').some(x => !x || x === '.' || x === '..')) invalid()
   return s
 }
-export function parseInvestigationCapabilities(raw: unknown): { mode: DiscoveryMode } {
+export function parseInvestigationCapabilities(raw: unknown): { mode: 'v1' | 'all'; localStatusEnabled?: true } {
   const o = obj(raw); literal(o.status,'ok'); literal(o.investigation_api,'1')
-  if (o.investigation_admission_schemas === undefined && o.investigation_report_kinds === undefined) return { mode: 'v1' }
+  const localStatusEnabled = o.investigation_local_status_enabled === true
+  if (Object.hasOwn(o, 'investigation_local_status_enabled') && !localStatusEnabled) invalid()
+  const localStatus = localStatusEnabled ? { localStatusEnabled: true as const } : {}
+  if (o.investigation_admission_schemas === undefined && o.investigation_report_kinds === undefined) return { mode: 'v1', ...localStatus }
   const schemas = unique(list(o.investigation_admission_schemas,3,v => one(v,['engineering.admission.v1','engineering.admission.v2','engineering.admission.v3'])),v => v)
   const kinds = unique(list(o.investigation_report_kinds,3,v => one(v,nativeKinds)),v => v)
   if (!schemas.includes('engineering.admission.v1') || !schemas.includes('engineering.admission.v2') || !kinds.includes(nativeKinds[0]) || !kinds.includes(nativeKinds[1])) invalid()
-  return { mode: 'all' }
+  return { mode: 'all', ...localStatus }
 }
 const origins = {
   '41202693632': { commit: 'c14525e3791569215ba385a1c5582d52d0b8858f', artifact: '13042803636' },
@@ -525,6 +557,213 @@ async function canonicalDigest(value: unknown): Promise<string> {
     ? Object.fromEntries(Object.keys(v).sort().map(key => [key,v[key]])) : v)
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))), b => b.toString(16).padStart(2,'0')).join('')
 }
+
+const localStatusRoles = ['local_report', 'project_revision', 'source_manifest', 'tool_metadata',
+  'local_execution', 'local_checker_result', 'local_observation', 'local_program',
+  'local_preparation', 'local_diagnostic'] as const
+type LocalStatusRole = typeof localStatusRoles[number]
+const localStatusArtifactRoles = {
+  'execution.json': 'local_execution',
+  'independent-checker-result': 'local_checker_result',
+  'observation.json': 'local_observation',
+  'results.xml': 'local_diagnostic',
+  'start.o': 'local_program',
+  'independent_probe.o': 'local_program',
+  'main.o': 'local_program',
+  'firmware.elf': 'local_program',
+  'firmware.bin': 'local_program',
+  'firmware.map': 'local_program',
+  'disassembly.txt': 'local_program',
+  'elf_headers.txt': 'local_program',
+  'start.S': 'local_preparation',
+  'main.c': 'local_preparation',
+  'independent_probe.S': 'local_preparation',
+  'link.ld': 'local_preparation',
+  'native_registers.sv': 'local_preparation',
+  'firmware_top.sv': 'local_preparation',
+  'register-contract.json': 'local_preparation',
+  'picorv32.v': 'local_preparation',
+  'picorv32_top.sv': 'local_preparation',
+  'original-bad-registers.h': 'local_preparation',
+  'registers.h': 'local_preparation',
+  'address-check.json': 'local_preparation',
+  'preparation.json': 'local_preparation',
+  'execution-identities.json': 'local_preparation',
+  'simulation-job.json': 'local_preparation',
+  'candidate.diff': 'local_preparation',
+} satisfies Record<string, LocalStatusRole>
+type LocalStatusArtifactName = keyof typeof localStatusArtifactRoles
+const localStatusLabels = ['bad', 'candidate', 'bad-replay', 'candidate-replay'] as const
+export interface LocalStatusRun {
+  label: typeof localStatusLabels[number]
+  externalRunId: string
+  producerExecutionStatus: 'completed'
+  designVerdict: 'design_mismatch' | 'pass_within_scope'
+  identity: ReturnType<typeof evidenceIdentity>
+  replayOfExecution: Reference | null
+  artifacts: Record<Exclude<LocalStatusArtifactName, 'candidate.diff'>, Reference> & { 'candidate.diff'?: Reference }
+  settlement: { inventory: string; independentReadback: string; worker: string; checker: string }
+}
+export interface LocalStatusInvestigationDetail extends LocalStatusVersionSummary {
+  kind: 'local-status'
+  origin: 'successor_local_native'
+  operation: 'admission_only'
+  newExecution: 'not_run'
+  sourceGenerationAncestry: 'unresolved'
+  physicalAuthority: 'unresolved'
+  hostReviewHash: string
+  validatorHash: string
+  imageManifestHash: string
+  report: Reference
+  projectRevision: Reference
+  sourceManifest: Reference
+  toolMetadata: Reference
+  runs: LocalStatusRun[]
+  correction: { beforeHeader: Reference; restoredHeader: Reference; diff: Reference }
+  artifacts: ArtifactIdentity[]
+  totalBytes: number
+}
+
+function localStatusSummary(o: Record<string, unknown>, projectId: string): LocalStatusVersionSummary {
+  literal(o.schema_version, localStatusSchema)
+  literal(o.report_kind, localStatusReportKind)
+  const domains = list(o.domains, 1, v => one(v, ['firmware'] as const))
+  if (domains.length !== 1) invalid()
+  const manifestHash = hash(o.manifest_hash), nativeId = identifier(o.native_investigation_id)
+  literal(nativeId, `local-status-${manifestHash}`)
+  const id = identifier(o.id), investigationId = identifier(o.investigation_id)
+  if (id === investigationId) invalid()
+  return { id, investigationId, projectId, ordinal: num(o.ordinal, Number.MAX_SAFE_INTEGER, 1),
+    contentHash: hash(o.content_hash), revisionId: identifier(o.revision_id), revisionHash: hash(o.revision_hash),
+    manifestHash, createdAt: date(o.created_at), domains: ['firmware'], nativeId,
+    schemaVersion: localStatusSchema, reportKind: localStatusReportKind }
+}
+
+function localStatusInventory(raw: unknown): ArtifactIdentity[] {
+  return unique(list(raw, 256, v => {
+    const item = exact(v, ['reference', 'size_bytes', 'roles'])
+    const roles = list(item.roles, 1, v => one(v, localStatusRoles))
+    if (roles.length !== 1) invalid()
+    return { ...ref(item.reference), size: num(item.size_bytes, 1048576), roles }
+  }), referenceKey)
+}
+
+function parseLocalStatusArtifacts(raw: unknown, detail: { artifacts: ArtifactIdentity[] }): Artifact[] {
+  const response = exact(raw, ['items'])
+  const inventory = new Map(detail.artifacts.map(item => [referenceKey(item), item]))
+  const items = unique(list(response.items, 256, v => {
+    const row = exact(v, ['id', 'artifact_id', 'revision_id', 'attempt_id', 'sha256', 'size_bytes', 'media_type', 'roles'])
+    literal(row.media_type, 'application/octet-stream')
+    const identity = reference(row), expected = inventory.get(referenceKey(identity))
+    const size = num(row.size_bytes, 1048576)
+    const roles = list(row.roles, 1, v => one(v, localStatusRoles))
+    if (!expected || !equalRef(expected, identity) || expected.size !== size || roles.length !== 1 ||
+        expected.roles[0] !== roles[0]) invalid()
+    return { ...identity, id: identifier(row.id), size, roles }
+  }), v => v.id)
+  unique(items, referenceKey)
+  if (items.length !== inventory.size) invalid()
+  return items
+}
+
+/** Bind the v4 detail to the selected immutable summary and its exact local closure. */
+export async function parseLocalStatusDetail(raw: unknown, selected: VersionSummary): Promise<LocalStatusInvestigationDetail> {
+  const o = exact(raw, [...summaryFields, 'envelope', 'project_revision', 'native_report', 'execution_contexts'])
+  literal(o.project_id, selected.projectId)
+  literal(o.scope, 'recorded_import')
+  literal(o.execution_status, 'not_run')
+  list(o.execution_contexts, 0, obj)
+  const summary = localStatusSummary(o, selected.projectId)
+  same(summary, selected)
+
+  const e = exact(o.envelope, ['schema_version', 'operation', 'new_execution', 'project_id', 'revision_id',
+    'report_ref', 'project_revision_ref', 'host_review_sha256', 'validator_implementation_sha256',
+    'artifacts', 'total_artifact_bytes'])
+  literal(e.schema_version, localStatusSchema)
+  literal(e.operation, 'admission_only')
+  literal(e.new_execution, 'not_run')
+  literal(e.project_id, summary.projectId)
+  literal(e.revision_id, summary.revisionId)
+  const artifacts = localStatusInventory(e.artifacts)
+  const totalBytes = num(e.total_artifact_bytes, 16777216)
+  if (artifacts.reduce((sum, row) => sum + row.size, 0) !== totalBytes) invalid()
+  const inventory = new Map(artifacts.map(item => [referenceKey(item), item]))
+  function take(raw: unknown, role: LocalStatusRole, attempt: string | null = null) {
+    const r = ref(raw), key = referenceKey(r), item = inventory.get(key)
+    if (!item || !equalRef(item, r) || item.roles[0] !== role ||
+        r.revisionId !== summary.revisionId || r.attemptId !== attempt) invalid()
+    inventory.delete(key)
+    return r
+  }
+
+  const report = take(e.report_ref, 'local_report'), projectRevision = take(e.project_revision_ref, 'project_revision')
+  literal(report.sha256, summary.manifestHash)
+  literal(projectRevision.sha256, summary.revisionHash)
+  const r = exact(o.native_report, ['schema_version', 'origin', 'project_revision_ref', 'source_manifest_ref',
+    'tool_metadata_ref', 'image_manifest_sha256', 'cases', 'source_generation_ancestry', 'physical_authority'])
+  literal(r.schema_version, localStatusReportKind)
+  literal(r.origin, 'successor_local_native')
+  literal(r.source_generation_ancestry, 'unresolved')
+  literal(r.physical_authority, 'unresolved')
+  same(ref(r.project_revision_ref), projectRevision)
+  const sourceManifest = take(r.source_manifest_ref, 'source_manifest'), toolMetadata = take(r.tool_metadata_ref, 'tool_metadata')
+
+  const p = exact(o.project_revision, ['schema_version', 'project_id', 'revision_id', 'source_refs', 'configuration_hash'])
+  literal(p.schema_version, 'engineering.project-revision.v1')
+  literal(p.project_id, summary.projectId)
+  literal(p.revision_id, summary.revisionId)
+  literal(p.configuration_hash, sourceManifest.sha256)
+  same(list(p.source_refs, 1, ref), [sourceManifest])
+
+  const runs = unique(list(r.cases, 4, raw => {
+    const c = exact(raw, ['label', 'external_run_id', 'producer_execution_status', 'design_verdict',
+      'identity', 'replay_of_execution', 'settlement', 'artifacts'])
+    const label = one(c.label, localStatusLabels), externalRunId = identifier(c.external_run_id)
+    const isCandidate = label.startsWith('candidate')
+    const designVerdict = isCandidate ? 'pass_within_scope' : 'design_mismatch'
+    literal(c.design_verdict, designVerdict)
+    literal(c.producer_execution_status, 'completed')
+    const keys = (Object.keys(localStatusArtifactRoles) as LocalStatusArtifactName[])
+      .filter(name => name !== 'candidate.diff' || isCandidate)
+    const a = exact(c.artifacts, keys)
+    const inputs = Object.fromEntries(keys.map(name => [
+      name, take(a[name], localStatusArtifactRoles[name], externalRunId),
+    ])) as LocalStatusRun['artifacts']
+    const s = exact(c.settlement, ['closed_inventory_sha256', 'independent_readback_sha256',
+      'worker_settlement_sha256', 'checker_settlement_sha256'])
+    return { label, externalRunId, producerExecutionStatus: 'completed', designVerdict,
+      identity: evidenceIdentity(c.identity), replayOfExecution: c.replay_of_execution === null ? null : ref(c.replay_of_execution),
+      artifacts: inputs, settlement: { inventory: hash(s.closed_inventory_sha256),
+        independentReadback: hash(s.independent_readback_sha256), worker: hash(s.worker_settlement_sha256),
+        checker: hash(s.checker_settlement_sha256) } } satisfies LocalStatusRun
+  }), run => run.externalRunId)
+  if (inventory.size || runs.length !== 4 || runs.some((run, i) => run.label !== localStatusLabels[i])) invalid()
+  for (const [original, replay] of [[runs[0], runs[2]], [runs[1], runs[3]]]) {
+    if (original.replayOfExecution !== null || !replay.replayOfExecution ||
+        !equalRef(replay.replayOfExecution, original.artifacts['execution.json']) ||
+        replay.artifacts['execution.json'].sha256 === original.artifacts['execution.json'].sha256) invalid()
+    same(replay.identity, original.identity)
+    const ownArtifacts = Object.keys(original.artifacts) as LocalStatusArtifactName[]
+    for (const name of ownArtifacts) {
+      if (['execution.json', 'independent-checker-result', 'results.xml'].includes(name)) continue
+      if (replay.artifacts[name]?.sha256 !== original.artifacts[name]?.sha256) invalid()
+    }
+  }
+  const beforeHeader = runs[0].artifacts['registers.h'], restoredHeader = runs[1].artifacts['registers.h']
+  const diff = runs[1].artifacts['candidate.diff']
+  if (!diff || beforeHeader.sha256 === restoredHeader.sha256) invalid()
+  const hostReviewHash = hash(e.host_review_sha256), validatorHash = hash(e.validator_implementation_sha256)
+  const imageManifestHash = hash(r.image_manifest_sha256)
+  const wire = new TextEncoder()
+  if (wire.encode(JSON.stringify(e)).length > 262144 || wire.encode(JSON.stringify(r)).length > 262144) invalid()
+  const [envelopeHash, reportHash, revisionHash] = await Promise.all([e, r, p].map(canonicalDigest))
+  if (envelopeHash !== summary.contentHash || reportHash !== report.sha256 || revisionHash !== projectRevision.sha256) invalid()
+  return { ...summary, kind: 'local-status', origin: 'successor_local_native', operation: 'admission_only',
+    newExecution: 'not_run', sourceGenerationAncestry: 'unresolved', physicalAuthority: 'unresolved',
+    hostReviewHash, validatorHash, imageManifestHash, report, projectRevision, sourceManifest, toolMetadata,
+    runs, correction: { beforeHeader, restoredHeader, diff }, artifacts, totalBytes }
+}
+
 /** EDA admission has its own closed shape, never a native/bridge fallback. */
 export async function parseEdaDetail(raw: unknown, selected: VersionSummary): Promise<EdaInvestigationDetail> {
   const o = exact(raw,[...summaryFields.filter(k=>k!=='report_kind'),'envelope','project_revision','execution_contexts'])
