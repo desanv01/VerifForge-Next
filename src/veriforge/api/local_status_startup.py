@@ -68,8 +68,14 @@ class _LocalStatusRequests:
             await self.app(scope, receive, send)
 
 
-def attach_local_status(app, *, binding=None):
-    """Attach before the app starts. No binding leaves its lifecycle untouched."""
+def attach_local_status(app, *, binding=None, export_approval=None, export_still_approved=None):
+    """Attach a reviewed local STATUS scope and its optional private export before startup."""
+    export_requested = export_approval is not None or export_still_approved is not None
+    if export_requested:
+        from veriforge.core.export_policy import ExportApproval
+        if (binding is None or type(export_approval) is not ExportApproval
+                or not callable(export_still_approved)):
+            raise ValueError("The STATUS export requires both reviewed startup and export approval")
     if binding is None:
         return app
     if type(binding) is not LocalStatusStartupBinding:
@@ -97,4 +103,7 @@ def attach_local_status(app, *, binding=None):
     app.add_middleware(_LocalStatusRequests, get_lease=lambda: lease)
     app.router.lifespan_context = lifespan
     app.state._local_status_attached = True
+    if export_requested:
+        from .status_export_route import attach_status_export
+        attach_status_export(app, approval=export_approval, still_approved=export_still_approved)
     return app
