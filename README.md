@@ -18,7 +18,7 @@ A local engineering workbench for checking hardware and firmware behavior. Turn 
 
 ## Project status
 
-Engineering snapshot as of **1 December 2026 (Malaysia time)**. The current milestone is a qualified local path from an exact design and stimulus to a checked result, replay, candidate comparison and Workbench readback.
+Engineering snapshot as of **3 December 2026 (Malaysia time)**. The current milestone is a qualified local path from an exact design and stimulus to a checked result, replay, candidate comparison and Workbench readback.
 
 | Area | Evidence and current boundary |
 | --- | --- |
@@ -26,6 +26,7 @@ Engineering snapshot as of **1 December 2026 (Malaysia time)**. The current mile
 | RISC-V and firmware | Native firmware STATUS runs reproduced the seeded mismatch, verified the restoration, and matched two saved-program replays to their own parents. One reviewed cohort passed local PostgreSQL and API readback. Standalone Spike remains open. [PostgreSQL qualification](https://github.com/desanv01/VerifForge-Next/pull/37) |
 | Vivado and KiCad | Retained Vivado synthesis and routed characterization, and verified a scoped Vivado admission and registration cycle in PostgreSQL. Requirements-backed licensed comparison and complete native KiCad exports remain open. [Vivado qualification](https://github.com/desanv01/VerifForge-Next/pull/32) · [KiCad lock handling](https://github.com/desanv01/VerifForge-Next/pull/13) |
 | Workbench and cross-domain checks | Connected Chromium rendered the 18-cycle FIFO trace, opened the terminal event by keyboard and downloaded the exact stimulus. All eight browser responses matched the owner-side audit and the isolated scope retired. The reviewed STATUS view and optional portable ZIP route are merged. Two installed, read-only PostgreSQL ZIP requests matched 17 exact evidence members. Connected Chromium also rendered all four STATUS cases, downloaded the exact recorded diff, and verified review revocation with an unchanged PostgreSQL snapshot. A separate native browser download matched the selected STATUS report’s 17-member portable ZIP and verified foreign-ID and expired-approval refusals. [FIFO trace fix](https://github.com/desanv01/VerifForge-Next/pull/40) · [STATUS view](https://github.com/desanv01/VerifForge-Next/pull/39) · [Portable export](https://github.com/desanv01/VerifForge-Next/pull/41) |
+| Evaluation and replay | A fresh four-cycle FIFO warm replay passed the independent checker and matched the cold waveform. The empty starting artifact mount and five distinct final files were verified, and the scope was removed. The transient artifact peak, comparable calibration budgets, and formal scoring remain open. [Evaluation roadmap](docs/project/UPGRADE_ROADMAP.md#phase-status) |
 
 The [support matrix](docs/project/SUPPORT_MATRIX.md) describes supported configurations and the separate Import, Execute and Repair gates. The [recorded examples](docs/project/DEMO.md) explain what each result establishes.
 
