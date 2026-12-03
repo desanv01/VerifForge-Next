@@ -134,6 +134,27 @@ def test_xdc_unselected_pin_comment_continuation_cannot_emit_selected_pin(newlin
     assert extract_package_pins(template,("ja[0]",),board_reference=True)[0].interpretation=="commented_board_reference"
 
 
+@pytest.mark.parametrize(
+    ("separator", "starts_new_line"),
+    [(b"\n", True), (b"\r\n", True), (b"\r", True),
+     ("\u2028".encode("utf-8"), False), (b"\x0b", False)],
+)
+def test_xdc_comment_respects_physical_line_boundaries(separator, starts_new_line):
+    from veriforge.system_investigation.xdc import extract_clock_periods
+
+    pin_rows = extract_package_pins(b"# Routing note" + separator + XDC, ("ja[0]",))
+    clock_rows = extract_clock_periods(
+        b"# Clock note" + separator + b"create_clock -period 10 [get_ports {clk}]", ("clk",),
+    )
+    if starts_new_line:
+        pin, = pin_rows
+        assert (pin.line, pin.package_pin) == (2, "AB22")
+        assert clock_rows == ({"kind": "clock_period", "port": "clk", "period_ps": 10000, "line": 2},)
+    else:
+        assert pin_rows == ()
+        assert clock_rows == ()
+
+
 def registers(reviewed=True):
     return RegisterIntent(bindings=(AddressBinding(binding_id="control", header_macro="CONTROL_ADDR",
         rtl_signal="control", expected_address=0x40000000),), byte_base=0x40000000,

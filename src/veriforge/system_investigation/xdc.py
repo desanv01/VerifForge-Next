@@ -34,6 +34,11 @@ def _reject_active_continuations(data):
         raise ValueError("active XDC line continuations are unsupported")
 
 
+def _physical_lines(data: bytes) -> list[str]:
+    """Keep Tcl comments intact across characters that only Python treats as line breaks."""
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def extract_package_pins(data: bytes, ports: tuple[str, ...], *, board_reference=False):
     if type(board_reference) is not bool or not 1 <= len(ports) <= 16 or len(set(ports)) != len(ports):
         raise ValueError("explicit unique bounded port selection required")
@@ -44,7 +49,7 @@ def extract_package_pins(data: bytes, ports: tuple[str, ...], *, board_reference
     if not board_reference:
         _reject_active_continuations(data)
     rows = []
-    for line, raw in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+    for line, raw in enumerate(_physical_lines(data), 1):
         text = raw.strip()
         template = text.startswith("#")
         if board_reference and not template:
@@ -87,7 +92,7 @@ def extract_clock_periods(data: bytes, ports: tuple[str, ...]):
     _reject_active_continuations(data)
     pattern = re.compile(r"create_clock\s+(?:-name\s+[A-Za-z_][A-Za-z0-9_]*\s+)?-period\s+([0-9]{1,9}(?:\.[0-9]{1,3})?)\s+\[get_ports\s+\{(" + PORT + r")\}\]\s*;?")
     rows = []
-    for line, raw in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+    for line, raw in enumerate(_physical_lines(data), 1):
         text = _literal_command(raw)
         if not text: continue
         match = pattern.fullmatch(text)
