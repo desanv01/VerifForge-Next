@@ -51,8 +51,14 @@ def compare_configured_checks(before: ReportEvidence, candidate: ReportEvidence)
     if set(a.ignored_checks) != set(b.ignored_checks): reasons.append("changed_ignored_checks")
     if len(set(a.ignored_checks)) != len(a.ignored_checks) or len(set(b.ignored_checks)) != len(b.ignored_checks):
         reasons.append("duplicate_ignored_check")
-    if set(a.included_severities) != set(b.included_severities): reasons.append("different_severity_scope")
-    if not {"warning", "error", "exclusion"} <= set(b.included_severities):
+    before_severities = set(a.included_severities)
+    candidate_severities = set(b.included_severities)
+    if before_severities != candidate_severities:
+        reasons.append("different_severity_scope")
+    if (len(before_severities) != len(a.included_severities)
+            or len(candidate_severities) != len(b.included_severities)):
+        reasons.append("duplicate_included_severity")
+    if not {"warning", "error", "exclusion"} <= candidate_severities:
         reasons.append("incomplete_severity_scope")
     def findings(report):
         return Counter((f.signature, f.rule_id, f.severity, f.excluded) for f in report.findings)
