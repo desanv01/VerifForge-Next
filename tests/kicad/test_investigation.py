@@ -37,6 +37,23 @@ def test_changed_check_scope_does_not_claim_resolution(change):
     assert result['status']=='inconclusive'
     assert result['resolved']==[]
 
+@pytest.mark.parametrize("duplicate_in", ["before", "candidate", "both"])
+def test_duplicate_severity_metadata_does_not_establish_comparability(duplicate_in):
+    before = report(violations=[violation()])
+    candidate = report()
+    if duplicate_in in ("before", "both"):
+        before["included_severities"].append("warning")
+    if duplicate_in in ("candidate", "both"):
+        candidate["included_severities"].append("warning")
+
+    result = compare_configured_checks(bound(before), bound(candidate, source="c" * 64))
+
+    assert result["status"] == "inconclusive"
+    assert result["reasons"] == ["duplicate_included_severity"]
+    assert result["resolved"] == []
+    assert result["introduced"] == []
+    assert result["retained"] == []
+
 def test_views_bind_source_and_do_not_dereference_paths():
     view=ViewEvidence('artifact_1','d'*64,'e'*64,'schematic','image/svg+xml','synthetic source')
     result=index_views((view,),source_sha256='f'*64)
