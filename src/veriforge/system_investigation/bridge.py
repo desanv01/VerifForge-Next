@@ -10,7 +10,7 @@ from veriforge.firmware import extract as firmware
 from veriforge.kicad import facts as kicad
 from . import models, xdc
 from .models import (BoardIntent, BridgeReport, CandidateComparison, ComparisonRow, ConnectorObservation,
-    IntentObservation, NativeRecord, RegisterIntent, RootArtifact, RootObservation, SourceArtifact, SourceReceipt)
+    IntentObservation, NativeRecord, PinObservation, RegisterIntent, RootArtifact, RootObservation, SourceArtifact, SourceReceipt)
 
 VERSION = "system.native-bridge.v1"
 
@@ -234,6 +234,12 @@ def compare_candidate(before: BridgeReport, after: BridgeReport):
     after = BridgeReport.model_validate_json(after.model_dump_json())
     if (before.family, before.intent_hash, before.checker_hash) != (after.family, after.intent_hash, after.checker_hash):
         raise ValueError("candidate changed checker or reviewed intent")
+    interpretations = {
+        record.data.interpretation for report in (before, after) for record in report.native_records
+        if isinstance(record.data, PinObservation)
+    }
+    if len(interpretations) > 1:
+        raise ValueError("candidate comparison requires one XDC interpretation across both reports")
     old = {s.reference.artifact_id: s for s in before.sources}
     new = {s.reference.artifact_id: s for s in after.sources}
     if len(old) != len(before.sources) or len(new) != len(after.sources) or old.keys() != new.keys():
