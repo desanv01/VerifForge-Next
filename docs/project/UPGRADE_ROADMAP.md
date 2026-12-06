@@ -1,6 +1,6 @@
 # VerifForge Next upgrade roadmap
 
-Engineering snapshot as of **3 December 2026 (Malaysia time)**. VerifForge Next continues the local engineering investigation workbench from the [original VerifForge revision](https://github.com/desanv01/VerifForge/tree/5453a5759af8d3529f2226ca9880f46eac618c18).
+Engineering snapshot as of **6 December 2026 (Malaysia time)**. VerifForge Next continues the local engineering investigation workbench from the [original VerifForge revision](https://github.com/desanv01/VerifForge/tree/5453a5759af8d3529f2226ca9880f46eac618c18).
 
 The first integration target is one supported current path from an exact design and requirement through a real experiment, independent verdict, replay, checked candidate, and workbench readback. Implementation, import, execution and repair each have distinct evidence. Historical demonstrations retain their original scope.
 
@@ -23,6 +23,15 @@ The first integration target is one supported current path from an exact design 
 | N12 · Extensions | Analog and ASIC investigations are stretch work. Broader software and desktop adapters are deferred. |
 
 The inherited Phase A source work closed nine implementation packets. Inherited Phase B retains four accepted, eight partial, two held and 18 planned tasks out of 32. Review and CI count separately from current operational qualification.
+
+## 6 December checkpoint
+
+- **N1–N3.** Preservation needs the authorized cold capture and isolated restore. Scoped runtime and planner evidence is recorded above. Current restricted launch, populated adoption and the live planner feedback loop remain open.
+- **N4–N5.** Offline checks covered PostgreSQL fixture retirement observations and the one-shot repair report reader. Live fixture retirement, the fresh six-case repair wave and ordinary report readback remain open. [Workbench issue #1](https://github.com/desanv01/VerifForge-Next/issues/1) [Repair issue #2](https://github.com/desanv01/VerifForge-Next/issues/2)
+- **N6–N7.** Current firmware evidence preserves its recorded-import status. The standalone Spike build needs a host with sufficient available memory. The native Vivado comparison still needs the completed routed baseline, raw reports and independently reviewed requirements. [RISC-V issue #6](https://github.com/desanv01/VerifForge-Next/issues/6) [Firmware issue #7](https://github.com/desanv01/VerifForge-Next/issues/7) [Vivado issue #8](https://github.com/desanv01/VerifForge-Next/issues/8)
+- **N8.** The KiCad comparator now refuses a configured comparison with duplicate severity metadata. Native exports and effective settings still need a disposable Windows host. [Merged PR #85](https://github.com/desanv01/VerifForge-Next/pull/85) [KiCad issue #9](https://github.com/desanv01/VerifForge-Next/issues/9)
+- **N9.** XDC pin and clock parsing now preserves comments across nonphysical line separators and handles LF, CRLF and CR. The exact carrier XML, effective constraints and independently reviewed cable geometry remain open. [Merged PR #86](https://github.com/desanv01/VerifForge-Next/pull/86) [Cross-domain issue #10](https://github.com/desanv01/VerifForge-Next/issues/10)
+- **N10–N11.** Controlled fault and recovery still require a fresh qualifying scope. The later guarded warm FIFO replay passed its independent functional check and sealed 3,155 bytes of terminal artifacts. Transient peak, calibration and formal evaluation remain open. [Recovery issue #3](https://github.com/desanv01/VerifForge-Next/issues/3) [Evaluation issue #5](https://github.com/desanv01/VerifForge-Next/issues/5)
 
 ## Issue tracking
 
