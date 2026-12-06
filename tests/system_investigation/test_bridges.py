@@ -171,6 +171,25 @@ def board_report(*, xdc=XDC, net=NETLIST, pcb=BOARD, intent=None, **kwargs):
     return compare_board(source("xdc", xdc), source("netlist", net), source("board", pcb), intent or pins(), **kwargs)
 
 
+@pytest.mark.parametrize("board_reference", [False, True], ids=["active", "reference"])
+def test_board_candidate_requires_same_xdc_interpretation(board_reference):
+    wrong_pin = XDC.replace(b"AB22", b"AB23")
+    original_xdc = (XDC + b"#" + wrong_pin) if board_reference else (wrong_pin + b"#" + XDC)
+    corrected_xdc = b"#" + XDC if board_reference else XDC
+    netlist, board, intent = source("netlist", NETLIST), source("board", BOARD), pins()
+    before = compare_board(source("xdc", original_xdc), netlist, board, intent, board_reference=board_reference)
+    switched = compare_board(source("xdc", original_xdc + b"\n", revision="candidate-v1"),
+                             netlist, board, intent, board_reference=not board_reference)
+    assert before.comparisons[0].verdict == "conflict"
+    assert switched.comparisons[0].verdict == "consistent"
+    with pytest.raises(ValueError, match="one XDC interpretation across both reports"):
+        compare_candidate(before, switched)
+
+    corrected = compare_board(source("xdc", corrected_xdc, revision="candidate-v2"),
+                              netlist, board, intent, board_reference=board_reference)
+    assert compare_candidate(before, corrected).outcome == "source_comparison_improved"
+
+
 def test_firmware_native_values_and_bundle_hashes_bound_to_actual_bytes():
     report = compare_registers(source("header", HEADER), source("rtl", RTL), registers())
     assert report.execution_status == "not_run" and report.comparisons[0].verdict == "consistent"
