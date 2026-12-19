@@ -14,7 +14,7 @@ type Props = {
 type Run = LocalStatusProjection['runs'][number]
 type EvidenceLink = readonly [label: string, reference: Reference]
 
-const caseLabels: Record<Run['label'], string> = {
+export const caseLabels: Record<Run['label'], string> = {
   bad: 'Seeded STATUS offset',
   candidate: 'Restored STATUS header',
   'bad-replay': 'Saved replay of seeded offset',
@@ -39,7 +39,7 @@ function EvidenceLinks({ detail, artifacts, links }: Props & { links: readonly E
   })}</ul>
 }
 
-function Intervention({ projection, detail, artifacts }: Props & { projection: LocalStatusProjection }) {
+function Intervention({ projection, detail, artifacts, onPreviewFailure }: Props & { projection: LocalStatusProjection; onPreviewFailure?: () => void }) {
   const { beforeHeader, restoredHeader, diff } = projection.correction
   const preview = resolveArtifact(artifacts, diff)
   const [seeded, restored] = projection.runs
@@ -53,7 +53,7 @@ function Intervention({ projection, detail, artifacts }: Props & { projection: L
       <EvidenceLinks detail={detail} artifacts={artifacts} links={[
         ['seeded header', beforeHeader], ['restored header', restoredHeader], ['recorded header diff', diff],
       ]} />
-      {preview && <ArtifactPreview label="Preview recorded header diff" detail={detail} artifact={preview} />}
+      {preview && <ArtifactPreview label="Preview recorded header diff" detail={detail} artifact={preview} onFailure={onPreviewFailure} />}
     </div>
   </div>
 }
@@ -208,11 +208,13 @@ function SelectedFirmware({ detail, artifacts, run, projection, selectParent }: 
   </section>
 }
 
-function StatusEvidence({ projection, detail, artifacts, label, setLabel, uid }: Props & {
+export function StatusEvidence({ projection, detail, artifacts, label, setLabel, uid, saving = false, onPreviewFailure }: Props & {
   projection: LocalStatusProjection
   label: Run['label']
   setLabel: (label: Run['label']) => void
   uid: string
+  saving?: boolean
+  onPreviewFailure?: () => void
 }) {
   const run = projection.runs.find(item => item.label === label) ?? projection.runs[0]
   const choice = useRef<HTMLSelectElement>(null)
@@ -220,9 +222,9 @@ function StatusEvidence({ projection, detail, artifacts, label, setLabel, uid }:
     <div className="ls-case">
       <div>
         <label htmlFor={`${uid}-case`}>Recorded STATUS case</label>
-        <select ref={choice} id={`${uid}-case`} value={run.label} onChange={event => {
+        <select ref={choice} id={`${uid}-case`} value={run.label} aria-disabled={saving} onChange={event => {
           const selected = projection.runs.find(item => item.label === event.target.value)
-          if (selected) setLabel(selected.label)
+          if (selected && !saving) setLabel(selected.label)
         }}>
           {projection.runs.map(item => <option key={item.label} value={item.label}>{caseLabels[item.label]}</option>)}
         </select>
@@ -250,7 +252,7 @@ function StatusEvidence({ projection, detail, artifacts, label, setLabel, uid }:
         <Identities detail={detail} projection={projection} run={run} />
       </div>
     </div>
-    <Intervention projection={projection} detail={detail} artifacts={artifacts} />
+    <Intervention projection={projection} detail={detail} artifacts={artifacts} onPreviewFailure={onPreviewFailure} />
   </>
 }
 

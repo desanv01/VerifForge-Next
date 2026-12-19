@@ -10,9 +10,10 @@ function initialTheme(): Theme {
 }
 
 /** Presentation only. Theme never changes the identity of the application subtree. */
-export function WorkbenchShell({ project, campaign, children }: {
+export function WorkbenchShell({ project, campaign, recorded, children }: {
   project: string
   campaign?: string
+  recorded?: { evidence: boolean }
   children: ReactNode
 }) {
   const [theme, setTheme] = useState<Theme>(initialTheme)
@@ -20,11 +21,19 @@ export function WorkbenchShell({ project, campaign, children }: {
     try { localStorage.setItem(THEME_STORAGE_KEY, theme) } catch { /* Storage is optional. */ }
   }, [theme])
 
-  return <div className="app-shell" data-theme={theme}>
-    <a className="skip-link" href="#main">Skip to investigation</a>
+  return <div className={recorded ? 'app-shell recorded-shell' : 'app-shell'} data-theme={theme}>
+    <a className="skip-link" href="#main">{recorded ? 'Skip to workspace' : 'Skip to investigation'}</a>
     <aside className="sidebar" aria-label="Workspace navigation">
-      <a className="brand" href="/">VerifForge</a>
-      <span className="local-badge">Local workspace</span>
+      <a className="brand" href={recorded ? '#main' : '/'}>VerifForge{recorded && <span> Next</span>}</a>
+      <span className="local-badge">{recorded ? 'Recorded only' : 'Local workspace'}</span>
+      {recorded ? <>
+        <nav aria-label="Workspace">
+          <span className="workspace-label">LOCAL WORKSPACE</span>
+          <a className="nav-active" href="#main">Workspace status</a>
+          {recorded.evidence && <a href="#recorded-evidence">STATUS investigation</a>}
+        </nav>
+        <div className="sidebar-note">Use the Windows controller to change workspaces or stop the reader. Closing this tab leaves the reader running.</div>
+      </> : <>
       <div className="sidebar-project"><span className="workspace-label">PROJECT</span><a href="#experiment">{project}</a></div>
       <nav aria-label="Workspace">
         <span className="workspace-label">INVESTIGATIONS</span>
@@ -35,10 +44,11 @@ export function WorkbenchShell({ project, campaign, children }: {
         <a href="#planner">Bounded planner</a>
       </nav>
       <div className="sidebar-note"><p>Curated RTL &amp; recorded evidence</p><p>Support follows the local catalog. Execution and design verdicts are separate.</p></div>
+      </>}
     </aside>
     <div className="workspace">
       <header className="topbar">
-        <nav className="breadcrumb" aria-label="Breadcrumb"><a href="#experiment">{project}</a><span aria-hidden="true">›</span><span>{campaign ? `Campaign ${campaign}` : 'Engineering evidence'}</span></nav>
+        <nav className="breadcrumb" aria-label="Breadcrumb"><a href={recorded ? '#main' : '#experiment'}>{project}</a><span aria-hidden="true">›</span><span>{recorded ? 'Local reader' : campaign ? `Campaign ${campaign}` : 'Engineering evidence'}</span></nav>
         <button className="theme-toggle" type="button" aria-pressed={theme === 'dark'} onClick={() => setTheme(current => current === 'light' ? 'dark' : 'light')}><span className="theme-swatch" aria-hidden="true"/> Dark theme</button>
       </header>
       <main id="main" tabIndex={-1}>{children}</main>

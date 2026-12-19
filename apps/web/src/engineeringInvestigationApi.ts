@@ -162,7 +162,7 @@ export const artifactHref = (detail: VersionSummary, artifact: Artifact) => `/ap
 export async function investigationGet<T>(path: string, parse: (value: unknown) => T, signal?: AbortSignal): Promise<T> {
   const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000)
   let response: Response
-  try { if (requestSignal.aborted) throw new Error(); response = await fetch(`/api${path}`, { method: 'GET', signal: requestSignal, cache: 'no-store', headers: { Accept: 'application/json' } }) }
+  try { if (requestSignal.aborted) throw new Error(); response = await fetch(`/api${path}`, { method: 'GET', signal: requestSignal, cache: 'no-store', redirect: 'error', headers: { Accept: 'application/json' } }) }
   catch { throw new InvestigationError(0, 'The local investigation API is unavailable. Retry when it is reachable.') }
   if (requestSignal.aborted) { await response.body?.cancel().catch(() => undefined); invalid() }
   if (!response.ok) {
@@ -184,7 +184,7 @@ export async function investigationGet<T>(path: string, parse: (value: unknown) 
 // interpreted. Decode key escapes so "key" and "\u006bey" are the same key.
 // This scanner retains no numeric values; the shared inspection parser remains
 // responsible for preserving unsafe numeric lexemes and exact decimal strings.
-function parseInvestigationJson(source: string): unknown {
+export function parseInvestigationJson(source: string): unknown {
   let cursor = 0
   const whitespace = () => { while (/[\x20\t\r\n]/.test(source[cursor] ?? '')) cursor++ }
   const stringToken = () => {
@@ -593,7 +593,7 @@ const localStatusArtifactRoles = {
   'candidate.diff': 'local_preparation',
 } satisfies Record<string, LocalStatusRole>
 type LocalStatusArtifactName = keyof typeof localStatusArtifactRoles
-const localStatusLabels = ['bad', 'candidate', 'bad-replay', 'candidate-replay'] as const
+export const localStatusLabels = ['bad', 'candidate', 'bad-replay', 'candidate-replay'] as const
 export interface LocalStatusRun {
   label: typeof localStatusLabels[number]
   externalRunId: string
