@@ -82,14 +82,14 @@ const tools = [
   ['planner', 'Planner'], ['deepseek_flash', 'DeepSeek Flash'], ['vivado', 'Vivado'], ['kicad', 'KiCad'],
 ] as const
 
-function RuntimeSummary({ runtime, refresh }: { runtime: Runtime; refresh: () => void }) {
+function RuntimeSummary({ runtime, refresh, verifying }: { runtime: Runtime; refresh: () => void; verifying: boolean }) {
   return <section className="reader-summary" aria-labelledby="reader-heading">
     <div className="reader-actions">
       <div>
         <h1 id="reader-heading">{runtime.display_name}</h1>
-        <p className="reader-state" role="status">Ready for recorded investigations</p>
+        <p className="reader-state" role="status">{verifying ? 'Verifying reader access…' : 'Ready for recorded investigations'}</p>
       </div>
-      <button onClick={refresh}>Refresh recorded evidence</button>
+      <button onClick={refresh} disabled={verifying}>Refresh recorded evidence</button>
     </div>
     <dl className="reader-facts">
       <div><dt>PostgreSQL</dt><dd>Connected</dd></div>
@@ -194,11 +194,13 @@ function Evidence({ session, data, fail }: { session: Session; data: RecordedDat
 export function RecordedWorkbench() {
   const [screen, setScreen] = useState<Screen>({ kind: 'checking' })
   const [last, setLast] = useState<number>()
+  const [verifying, setVerifying] = useState(false)
   const current = useRef<AbortController | null>(null)
 
   function replace(next: Screen) {
     current.current?.abort()
     current.current = null
+    setVerifying(false)
     setScreen(next)
   }
 
@@ -254,6 +256,8 @@ export function RecordedWorkbench() {
     async function verify() {
       if (signal.aborted || pending) return
       pending = true
+      const focused = document.activeElement
+      setVerifying(true)
       try {
         const next = await checkRuntime(signal)
         if (signal.aborted) return
@@ -262,7 +266,15 @@ export function RecordedWorkbench() {
         setLast(next.checked_at)
       } catch (cause) {
         if (!signal.aborted) replace(blocked(cause))
-      } finally { pending = false }
+      } finally {
+        pending = false
+        if (!signal.aborted) {
+          setVerifying(false)
+          if (focused instanceof HTMLElement) requestAnimationFrame(() => {
+            if (!signal.aborted && document.activeElement === document.body && focused.isConnected) focused.focus({ preventScroll: true })
+          })
+        }
+      }
     }
     const expiry = window.setTimeout(() => {
       if (!signal.aborted) replace(blocked(new ReviewRequired()))
@@ -293,9 +305,12 @@ export function RecordedWorkbench() {
           : screen.action !== 'controller' && <button className="primary" onClick={() => void connect()}>Reconnect</button>}
       </section>}
       {session && <>
-        <RuntimeSummary runtime={{ ...session.runtime, checked_at: last ?? session.runtime.checked_at }} refresh={() => void connect()} />
-        {session.data && <Evidence session={session} data={session.data}
-          fail={message => { if (!session.controller.signal.aborted) replace({ kind: 'blocked', title: 'Reconnect required', message }) }} />}
+        <RuntimeSummary runtime={{ ...session.runtime, checked_at: last ?? session.runtime.checked_at }} refresh={() => void connect()} verifying={verifying} />
+        {session.data && <div inert={verifying} aria-busy={verifying}
+          onClickCapture={event => { if (verifying) { event.preventDefault(); event.stopPropagation() } }}>
+          <Evidence session={session} data={session.data}
+            fail={message => { if (!session.controller.signal.aborted) replace({ kind: 'blocked', title: 'Reconnect required', message }) }} />
+        </div>}
       </>}
     </div>
   </WorkbenchShell>

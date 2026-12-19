@@ -14,7 +14,8 @@ from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_pat
 from daily.workspace import DEFAULT, finish_setup, perform, register, select
 
 ACTIONS = ("install", "create", "open", "status", "reconnect", "restart-api", "restart-db",
-           "stop", "recover", "verify", "withdraw", "approve", "backup", "restore", "retire-clone", "logs")
+           "stop", "recover", "verify", "withdraw", "approve", "backup", "restore", "retire-clone", "logs",
+           "use-installed")
 DEFAULT_PACKET = ROOT / ".coordination/group-02/install/evidence"
 
 
@@ -60,6 +61,10 @@ def run(args):
             return result
         except Exception:
             audit(ws, action, "held", start)
+            if ws.state.get("snapshot") and action in ("restore", "recover"):
+                ws.persist(clone_check="unverified")
+                if "data" in ws.state["volumes"]:
+                    ws.stop()
             raise
 
 
@@ -137,7 +142,7 @@ def main():
     args = parser.parse_args()
     if sys.version_info < (3, 12) or os.name != "nt":
         parser.error("Use Windows with Python 3.12 or newer.")
-    if args.action in {"create", "restore", "retire-clone", "approve"} and not args.workspace:
+    if args.action in {"create", "restore", "retire-clone", "approve", "use-installed"} and not args.workspace:
         parser.error("Specify the exact target with --workspace.")
     if not args.workspace:
         args.workspace = DEFAULT

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { artifactHref } from './engineeringInvestigationApi'
+import { tabHeaders } from './recordedTab'
 import type { Artifact, VersionSummary } from './engineeringInvestigationApi'
 
 export const TEXT_PREVIEW_LIMIT = 65536
@@ -7,7 +8,7 @@ export const TEXT_PREVIEW_LIMIT = 65536
 /** Read only exact admitted bytes. Treat all content as text, never HTML or code. */
 export async function readArtifactBytes(detail: VersionSummary, artifact: Artifact, signal: AbortSignal, download = false) {
   const response = await fetch(artifactHref(detail, artifact), {
-    method: 'GET', cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+    method: 'GET', headers: tabHeaders(), cache: 'no-store', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   })
   if (response.status !== 200 || !response.body || (download && (
     response.headers.get('Content-Type') !== 'application/octet-stream' ||

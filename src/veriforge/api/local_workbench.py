@@ -144,7 +144,7 @@ class _RecordedProfile:
         tags = "".join(f'<meta name="veriforge-{k}" content="{v}">' for k, v in meta.items())
         index, kind = web["/index.html"]
         self.web["/"] = self.web["/index.html"] = index.replace(b"<head>", b"<head>" + tags.encode()), kind
-        self.credential = self.csrf = self.closed = None
+        self.credential = self.tab_proof = self.csrf = self.closed = None
         self.failures = 0
 
     def _revoked(self):
@@ -158,14 +158,19 @@ class _RecordedProfile:
             except (ValueError, OSError):
                 self.closed = "withdrawn"
         if self.closed:
-            self.credential = self.csrf = None
+            self.credential = self.tab_proof = self.csrf = None
         return self.closed
 
     def _authenticated(self, request):
+        # Loopback cookies are shared across ports. Require the independent origin-bound
+        # proof from pairing, even to disclose selection metadata or the CSRF token.
         token = request.cookies.get(self.cookie, "")
-        return bool(self.credential and token.isascii() and secrets.compare_digest(token, self.credential))
+        proofs = request.headers.getlist("x-vf-tab")
+        return bool(self.credential and token.isascii() and secrets.compare_digest(token, self.credential)
+                    and len(proofs) == 1 and proofs[0].isascii()
+                    and secrets.compare_digest(proofs[0], self.tab_proof))
 
-    def _status(self, paired, unavailable=False):
+    def _status(self, paired, unavailable=False, *, pairing_response=False):
         info = {k: self.session[k] for k in ("workspace_id", "display_name", "generation", "expires_at")}
         state = self.closed or ("unavailable" if unavailable else "ready" if paired
                                 else "locked" if self.failures >= 5 else "unpaired")
@@ -173,6 +178,8 @@ class _RecordedProfile:
                     release_id=self.release, capabilities=_CAPABILITIES)
         if paired:
             info.update(csrf_token=self.csrf, empty=self.empty)
+            if pairing_response:
+                info["tab_proof"] = self.tab_proof
             if not self.empty:
                 info["evidence"] = {k: self.baseline[k] for k in _EVIDENCE}
         return JSONResponse(info, status_code=503 if state == "unavailable" else 200)
@@ -187,8 +194,10 @@ class _RecordedProfile:
             if self.failures >= 5:
                 return _failure(429, "Pairing locked. Restart the reader from the controller.")
             return _failure(401, "Pairing code refused")
-        self.credential, self.csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        response = self._status(True)
+        self.credential = secrets.token_urlsafe(32)
+        self.tab_proof = secrets.token_urlsafe(32)
+        self.csrf = secrets.token_urlsafe(32)
+        response = self._status(True, pairing_response=True)
         response.set_cookie(self.cookie, self.credential, httponly=True, samesite="strict", path="/api",
                             max_age=max(0, self.session["expires_at"] - int(time.time())))
         return response

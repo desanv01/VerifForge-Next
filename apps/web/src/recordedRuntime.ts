@@ -5,6 +5,7 @@ import {
 } from './engineeringInvestigationApi'
 import type { LocalStatusRun, VersionSummary } from './engineeringInvestigationApi'
 import { parseLocalStatusProjection } from './investigationProjectionApi'
+import { rememberTab, tabHeaders } from './recordedTab'
 
 export type CaseId = LocalStatusRun['label']
 type Evidence = {
@@ -81,7 +82,7 @@ export function sameReview(a: Runtime, b: Runtime) {
 async function writeRuntime(path: 'pair' | 'selection', body: object, signal: AbortSignal, csrf?: string) {
   const response = await fetch(`/api/runtime/${path}`, {
     method: path === 'pair' ? 'POST' : 'PUT', cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF-Token': csrf } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF-Token': csrf, ...tabHeaders() } : {}) },
     body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
   })
   if (!response.ok) {
@@ -95,7 +96,9 @@ export async function checkRuntime(signal: AbortSignal, code?: string) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(5000)])
   const raw = code === undefined ? await investigationGet('/runtime/status', v => v, bounded)
     : await writeRuntime('pair', { code }, bounded)
-  const state = readRuntime(raw)
+  const { tab_proof, ...state } = readRuntime(raw) as Runtime & { tab_proof?: unknown }
+  bounded.throwIfAborted()
+  if (code !== undefined && state.state === 'ready') rememberTab(tab_proof)
   if (state.state === 'ready' && state.evidence) {
     const health = await investigationGet('/health', parseInvestigationCapabilities, bounded)
     if (!health.localStatusEnabled) throw new ReviewRequired()

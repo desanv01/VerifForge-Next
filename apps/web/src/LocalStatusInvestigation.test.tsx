@@ -7,6 +7,7 @@ import { LocalStatusInvestigation } from './LocalStatusInvestigation'
 import { RecordedWorkbench } from './RecordedWorkbench'
 import * as runtime from './recordedRuntime'
 import { parseLocalStatusProjection } from './investigationProjectionApi'
+import { rememberTab, tabHeaders } from './recordedTab'
 
 // Synthetic admitted metadata and mock HTTP. The projection parser and UI run unchanged.
 const hash = (digit: string) => digit.repeat(64)
@@ -90,6 +91,7 @@ async function selectReplay(...artifacts: Artifact[]) {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  sessionStorage.clear()
   document.head.querySelectorAll('meta[name^=veriforge-]').forEach(tag => tag.remove())
 })
 
@@ -136,7 +138,7 @@ it('drops the replay link on a wrong-version refresh and recovers the selection 
 })
 
 function dailyReader() {
-  const identity = { workspace: 'workspace', generation: 'first', release: 'reviewed' }
+  const identity = { profile: 'recorded', workspace: 'workspace', generation: 'first', release: 'reviewed' }
   for (const [name, content] of Object.entries(identity)) {
     const tag = document.createElement('meta')
     tag.name = 'veriforge-' + name
@@ -173,8 +175,9 @@ function dailyReader() {
 
 it('pairs only on submit and saves the selected case in the active workspace across a clean mount', async () => {
   const { request, state, open } = dailyReader()
+  const proof = 'a'.repeat(43)
   request.mockResolvedValueOnce(Response.json({ ...state, state: 'unpaired', paired: false, csrf_token: undefined, evidence: undefined }))
-    .mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(Response.json({ ...state, tab_proof: proof }))
   const first = render(<RecordedWorkbench />)
   const field = await screen.findByLabelText('Pairing code')
   expect(open).not.toHaveBeenCalled()
@@ -185,15 +188,25 @@ it('pairs only on submit and saves the selected case in the active workspace acr
     method: 'POST', body: '{"code":"01234567"}', redirect: 'error',
   }))
   expect(screen.queryByText('Bounded planner')).not.toBeInTheDocument()
+  expect(request).toHaveBeenCalledWith('/api/health', expect.objectContaining({
+    headers: expect.objectContaining({ 'X-VF-Tab': proof }),
+  }))
+  expect(JSON.stringify(localStorage)).not.toContain(proof)
+  expect(JSON.stringify(sessionStorage)).toContain(proof)
   await userEvent.selectOptions(choice, 'candidate')
   await screen.findByText('Selection saved in this workspace.')
   expect(request).toHaveBeenCalledWith('/api/runtime/selection', expect.objectContaining({
-    method: 'PUT', headers: expect.objectContaining({ 'X-CSRF-Token': 'csrf' }),
+    method: 'PUT', headers: expect.objectContaining({ 'X-CSRF-Token': 'csrf', 'X-VF-Tab': proof }),
     body: JSON.stringify({ project_id: 'project', investigation_id: 'status', version_id: 'v2', case_id: 'candidate' }),
   }))
   first.unmount()
   render(<RecordedWorkbench />)
   expect(await screen.findByRole('combobox')).toHaveValue('candidate')
+  expect(request).toHaveBeenCalledWith('/api/runtime/status', expect.objectContaining({
+    headers: expect.objectContaining({ 'X-VF-Tab': proof }),
+  }))
+  document.querySelector<HTMLMetaElement>('meta[name=veriforge-generation]')!.content = 'another'
+  expect(tabHeaders()).toEqual({})
   expect(request.mock.calls.some(([url]) => String(url).includes('campaign') || String(url).includes('download'))).toBe(false)
 })
 
@@ -205,6 +218,8 @@ it('retires stale case links on connection loss, ignores a late poll and refuses
   let answer!: (response: Response) => void
   request.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
   act(() => { window.dispatchEvent(new Event('focus')) })
+  expect(screen.getByText(binary).closest('[inert]')).not.toBeNull()
+  expect(screen.getByRole('button', { name: 'Refresh recorded evidence' })).toBeDisabled()
   act(() => { window.dispatchEvent(new Event('offline')) })
   expect(screen.queryByText(binary)).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
@@ -219,6 +234,7 @@ it('retires stale case links on connection loss, ignores a late poll and refuses
 
 it('requires an explicit choice on stale preferences and closes all links on a partial replay download', async () => {
   const { state, request, open } = dailyReader()
+  rememberTab('b'.repeat(43))
   expect(runtime.savedCase({ selection: null, stale: true }, state.evidence)).toBe('unavailable')
   expect(runtime.savedCase({ selection: { ...state.evidence, version_id: 'v1', case_id: 'candidate' } }, state.evidence)).toBe('unavailable')
   open.mockResolvedValueOnce({
@@ -235,5 +251,8 @@ it('requires an explicit choice on stale preferences and closes all links on a p
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Download incomplete'))
   expect(request.mock.calls.filter(([url]) => String(url).endsWith('/download')).map(([url]) => url))
     .toEqual([`${version}/artifacts/replay-row/download`])
+  expect(request).toHaveBeenCalledWith(`${version}/artifacts/replay-row/download`, expect.objectContaining({
+    headers: { 'X-VF-Tab': 'b'.repeat(43) },
+  }))
   expect(screen.queryByText(binary)).not.toBeInTheDocument()
 })

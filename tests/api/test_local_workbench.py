@@ -62,12 +62,41 @@ class WorkbenchTest(unittest.TestCase):
         return client
 
     def pair(self, client=None):
-        response = (client or self.client).post(PAIR, headers={"Origin": ORIGIN}, json={"code": "01234567"})
+        client = client or self.client
+        response = client.post(PAIR, headers={"Origin": ORIGIN}, json={"code": "01234567"})
         self.assertEqual(response.status_code, 200)
         self.assertIn("HttpOnly", response.headers["set-cookie"])
         self.assertIn("samesite=strict", response.headers["set-cookie"].lower())
         self.assertEqual(response.json()["state"], "ready")
+        proof = response.json()["tab_proof"]
+        self.assertRegex(proof, r"^[A-Za-z0-9_-]{43}$")
+        self.assertNotIn(proof, response.headers["set-cookie"])
+        self.assertNotEqual(proof, response.json()["csrf_token"])
+        client.headers["X-VF-Tab"] = proof
         return response.json()["csrf_token"]
+
+    def test_cookie_and_tab_proof_are_independently_required(self):
+        client = self.client
+        csrf = self.pair()
+        self.assertNotIn("tab_proof", client.get(STATUS).json())
+        proof = client.headers.pop("X-VF-Tab")
+        # A different local service could see the cookie at its own /api path.
+        status = client.get(STATUS).json()
+        self.assertEqual(status["state"], "unpaired")
+        self.assertFalse({"csrf_token", "tab_proof", "evidence"} & status.keys())
+        for path in (self.program, SELECTION, "/api/health", "/api/projects"):
+            self.assertEqual(client.get(path).status_code, 401)
+        self.assertEqual(client.put(SELECTION, json=self.selection,
+                                    headers={"Origin": ORIGIN, "X-CSRF-Token": csrf}).status_code, 401)
+        self.assertEqual(client.get(self.program, headers={"X-VF-Tab": csrf}).status_code, 401)
+        self.assertEqual(client.get(self.program, headers=[("X-VF-Tab", proof)] * 2).status_code, 401)
+        client.cookies.clear()
+        self.assertEqual(client.get(self.program, headers={"X-VF-Tab": proof}).status_code, 401)
+        self.pair()
+        self.assertNotEqual(proof, client.headers["X-VF-Tab"])
+        self.assertEqual(client.get(self.program, headers={"X-VF-Tab": proof}).status_code, 401)
+        self.assertFalse(self.invoked)
+        self.assertEqual(client.get(self.program).status_code, 200)
 
     def test_only_paired_same_origin_reads_reach_the_reviewed_app(self):
         client = self.client
@@ -115,6 +144,7 @@ class WorkbenchTest(unittest.TestCase):
         self.session["generation"] = "two"
         restarted = self.launch()
         restarted.cookies.update(client.cookies)
+        restarted.headers["X-VF-Tab"] = client.headers["X-VF-Tab"]
         self.assertEqual(restarted.get(SELECTION).status_code, 401)
         self.pair(restarted)
         self.assertEqual(restarted.get(SELECTION).json()["selection"], self.selection)

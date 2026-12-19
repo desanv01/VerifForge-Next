@@ -146,6 +146,7 @@ def finish_setup(ws):
             from .backup import load_backup, verify_clone
             path = Path(s["snapshot"])
             verify_clone(ws, path, load_backup(path))
+            ws.persist(clone_check="matched")
         save(ws.control / "baseline.json", observed)
         ws.persist(phase="ready")
 
@@ -187,6 +188,17 @@ def perform(ws, action):
         ws.verify_install()
         ws.persist(trusted=True, access_expires=None)
         return {"state": "approved", "release": ws.release["head"]}
+    if action == "use-installed":
+        require(ws.state["phase"] == "ready" and not ws.service("reader") and not ws.service("db"),
+                "Stop the verified workspace before selecting a new reader release.")
+        release = read(HOME / "installed.json")
+        require(all(release[k] == ws.release[k] for k in ("engine", "pg", "policy", "compose")),
+                "Installation changes the database platform or policy. Review compatibility separately.")
+        previous = ws.release
+        ws.release = release
+        ws.verify_install()
+        ws.persist(previous_release=previous, release=release, trusted=False)
+        return {"state": "review required", "release": release["head"]}
     if action == "recover":
         reconcile_services(ws)
         if ws.state["phase"] != "ready":

@@ -1,6 +1,7 @@
 // Read-only projection of the recorded-investigation GET API. Native payloads
 // and free-form source text deliberately never enter the presentation model.
 import { parseInspectionJson } from './json'
+import { tabHeaders } from './recordedTab'
 
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const domains = ['rtl', 'riscv', 'firmware', 'vivado', 'kicad', 'system'] as const
@@ -162,7 +163,7 @@ export const artifactHref = (detail: VersionSummary, artifact: Artifact) => `/ap
 export async function investigationGet<T>(path: string, parse: (value: unknown) => T, signal?: AbortSignal): Promise<T> {
   const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000)
   let response: Response
-  try { if (requestSignal.aborted) throw new Error(); response = await fetch(`/api${path}`, { method: 'GET', signal: requestSignal, cache: 'no-store', redirect: 'error', headers: { Accept: 'application/json' } }) }
+  try { if (requestSignal.aborted) throw new Error(); response = await fetch(`/api${path}`, { method: 'GET', signal: requestSignal, cache: 'no-store', redirect: 'error', headers: { Accept: 'application/json', ...tabHeaders() } }) }
   catch { throw new InvestigationError(0, 'The local investigation API is unavailable. Retry when it is reachable.') }
   if (requestSignal.aborted) { await response.body?.cancel().catch(() => undefined); invalid() }
   if (!response.ok) {

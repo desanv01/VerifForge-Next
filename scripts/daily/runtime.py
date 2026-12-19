@@ -150,13 +150,25 @@ class Runtime:
                 and obj["HostConfig"]["ReadonlyRootfs"]
                 and mounts[SOCKET]["Name"] == self.prefix + "-socket"
                 and mounts[SOCKET]["RW"] == db, "Unrecognized service. No changes made.")
+        bind = ({"/policy": self.policy} if db else {
+            "/packet": self.root / "packet", "/control": self.control, "/prefs": self.root / "prefs"})
+        volumes = {SOCKET, PGDATA} if db else {SOCKET}
+        host = obj["HostConfig"]
+        require(set(mounts) == volumes | set(bind) and len(obj["Mounts"]) == len(mounts)
+                and all(mounts[p]["Type"] == "volume" and mounts[p]["Driver"] == "local" for p in volumes)
+                and all(mounts[p]["Type"] == "bind" and Path(mounts[p]["Source"]) == source
+                        and local_path(source) == source for p, source in bind.items())
+                and not host["Privileged"] and not host.get("CapAdd") and host["CapDrop"] == ["ALL"]
+                and host["SecurityOpt"] == ["no-new-privileges:true"]
+                and host["RestartPolicy"]["Name"] == "no", "Service storage or isolation changed.")
         if db:
             require(mounts[PGDATA]["Name"] == self.prefix + "-data" and mounts[PGDATA]["RW"]
                     and not mounts["/policy"]["RW"] and obj["HostConfig"]["NetworkMode"] == "none",
                     "PostgreSQL ownership changed.")
         else:
             ports = obj["HostConfig"]["PortBindings"]
-            require(ports == {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(self.state["port"])}]}
+            require(host["NetworkMode"] == "bridge"
+                    and ports == {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(self.state["port"])}]}
                     and not mounts["/control"]["RW"] and not mounts["/packet"]["RW"]
                     and mounts["/prefs"]["RW"], "Reader exposure or mounts changed.")
         return obj
