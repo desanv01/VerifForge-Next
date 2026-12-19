@@ -1,9 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Artifact, LocalStatusInvestigationDetail, Reference } from './engineeringInvestigationApi'
 import { LocalStatusInvestigation } from './LocalStatusInvestigation'
+import { RecordedWorkbench } from './RecordedWorkbench'
+import * as runtime from './recordedRuntime'
+import { parseLocalStatusProjection } from './investigationProjectionApi'
+import { rememberTab, tabHeaders } from './recordedTab'
 
 // Synthetic admitted metadata and mock HTTP. The projection parser and UI run unchanged.
 const hash = (digit: string) => digit.repeat(64)
@@ -84,7 +88,12 @@ async function selectReplay(...artifacts: Artifact[]) {
   await userEvent.click(screen.getByText('Exact case evidence'))
   return { choice, request }
 }
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  sessionStorage.clear()
+  document.head.querySelectorAll('meta[name^=veriforge-]').forEach(tag => tag.remove())
+})
 
 it('selects the restored replay’s own row even when the parent has the same program bytes', async () => {
   const { choice, request } = await selectReplay(replay)
@@ -126,4 +135,124 @@ it('drops the replay link on a wrong-version refresh and recovers the selection 
   expect(screen.queryByText(binary)).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Retry recorded evidence' }))
   expect(await screen.findByRole('combobox')).toHaveValue('candidate-replay')
+})
+
+function dailyReader() {
+  const identity = { profile: 'recorded', workspace: 'workspace', generation: 'first', release: 'reviewed' }
+  for (const [name, content] of Object.entries(identity)) {
+    const tag = document.createElement('meta')
+    tag.name = 'veriforge-' + name
+    tag.content = content
+    document.head.appendChild(tag)
+  }
+  const baseline = {
+    project_id: 'project', investigation_id: 'status', version_id: 'v2', version_sha256: hash('f'),
+    artifact_count: 2, parent_id: parent.id, replay_id: replay.id,
+  }
+  const now = Math.floor(Date.now() / 1000)
+  const state = {
+    workspace_id: identity.workspace, generation: identity.generation, release_id: identity.release,
+    display_name: 'Firmware studies', checked_at: now, expires_at: now + 300,
+    paired: true, state: 'ready', csrf_token: 'csrf', evidence: baseline, empty: false,
+  }
+  let selection: runtime.CaseId | null = 'candidate-replay'
+  const open = vi.spyOn(runtime, 'openRecorded').mockImplementation(async () => ({
+    project: 'Firmware STATUS', selection, detail, artifacts: [parent, replay],
+    projection: parseLocalStatusProjection(projection, detail),
+  }))
+  const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (url === '/api/runtime/status') return Response.json(state)
+    if (url === '/api/health') return Response.json({ status: 'ok', investigation_api: '1', investigation_local_status_enabled: true })
+    if (url === '/api/runtime/selection' && init?.method === 'PUT') {
+      const saved = JSON.parse(String(init.body))
+      selection = saved.case_id
+      return Response.json({ selection: saved })
+    }
+    return new Response(null, { status: 403 })
+  })
+  return { request, state, open }
+}
+
+it('pairs only on submit and saves the selected case in the active workspace across a clean mount', async () => {
+  const { request, state, open } = dailyReader()
+  const proof = 'a'.repeat(43)
+  request.mockResolvedValueOnce(Response.json({ ...state, state: 'unpaired', paired: false, csrf_token: undefined, evidence: undefined }))
+    .mockResolvedValueOnce(Response.json({ ...state, tab_proof: proof }))
+  const first = render(<RecordedWorkbench />)
+  const field = await screen.findByLabelText('Pairing code')
+  expect(open).not.toHaveBeenCalled()
+  await userEvent.type(field, '01234567{enter}')
+  const choice = await screen.findByRole('combobox')
+  expect(choice).toHaveValue('candidate-replay')
+  expect(request).toHaveBeenCalledWith('/api/runtime/pair', expect.objectContaining({
+    method: 'POST', body: '{"code":"01234567"}', redirect: 'error',
+  }))
+  expect(screen.queryByText('Bounded planner')).not.toBeInTheDocument()
+  expect(request).toHaveBeenCalledWith('/api/health', expect.objectContaining({
+    headers: expect.objectContaining({ 'X-VF-Tab': proof }),
+  }))
+  expect(JSON.stringify(localStorage)).not.toContain(proof)
+  expect(JSON.stringify(sessionStorage)).toContain(proof)
+  await userEvent.selectOptions(choice, 'candidate')
+  await screen.findByText('Selection saved in this workspace.')
+  expect(request).toHaveBeenCalledWith('/api/runtime/selection', expect.objectContaining({
+    method: 'PUT', headers: expect.objectContaining({ 'X-CSRF-Token': 'csrf', 'X-VF-Tab': proof }),
+    body: JSON.stringify({ project_id: 'project', investigation_id: 'status', version_id: 'v2', case_id: 'candidate' }),
+  }))
+  first.unmount()
+  render(<RecordedWorkbench />)
+  expect(await screen.findByRole('combobox')).toHaveValue('candidate')
+  expect(request).toHaveBeenCalledWith('/api/runtime/status', expect.objectContaining({
+    headers: expect.objectContaining({ 'X-VF-Tab': proof }),
+  }))
+  document.querySelector<HTMLMetaElement>('meta[name=veriforge-generation]')!.content = 'another'
+  expect(tabHeaders()).toEqual({})
+  expect(request.mock.calls.some(([url]) => String(url).includes('campaign') || String(url).includes('download'))).toBe(false)
+})
+
+it('retires stale case links on connection loss, ignores a late poll and refuses a different reader generation', async () => {
+  const { request, state } = dailyReader()
+  render(<RecordedWorkbench />)
+  await userEvent.click(await screen.findByText('Exact case evidence'))
+  expect(screen.getByRole('link', { name: binary })).toHaveAttribute('href', `${version}/artifacts/replay-row/download`)
+  let answer!: (response: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  act(() => { window.dispatchEvent(new Event('focus')) })
+  expect(screen.getByText(binary).closest('[inert]')).not.toBeNull()
+  expect(screen.getByRole('button', { name: 'Refresh recorded evidence' })).toBeDisabled()
+  act(() => { window.dispatchEvent(new Event('offline')) })
+  expect(screen.queryByText(binary)).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+  expect(await screen.findByRole('combobox')).toHaveValue('candidate-replay')
+  await act(async () => answer(Response.json({ ...state, generation: 'expired' })))
+  expect(screen.getByRole('combobox')).toHaveValue('candidate-replay')
+  state.generation = 'new'
+  act(() => { window.dispatchEvent(new Event('focus')) })
+  await screen.findByText('Reader restarted')
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+})
+
+it('requires an explicit choice on stale preferences and closes all links on a partial replay download', async () => {
+  const { state, request, open } = dailyReader()
+  rememberTab('b'.repeat(43))
+  expect(runtime.savedCase({ selection: null, stale: true }, state.evidence)).toBe('unavailable')
+  expect(runtime.savedCase({ selection: { ...state.evidence, version_id: 'v1', case_id: 'candidate' } }, state.evidence)).toBe('unavailable')
+  open.mockResolvedValueOnce({
+    project: 'Firmware STATUS', detail, artifacts: [parent, replay], selection: 'unavailable',
+    projection: parseLocalStatusProjection(projection, detail),
+  })
+  render(<RecordedWorkbench />)
+  await userEvent.click(await screen.findByText('Open restored STATUS replay'))
+  await userEvent.click(await screen.findByText('Exact case evidence'))
+  request.mockResolvedValueOnce(new Response(new Uint8Array(5), { headers: {
+    'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${replay.sha256}.bin"`,
+  } }))
+  await userEvent.click(screen.getByRole('link', { name: binary }))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Download incomplete'))
+  expect(request.mock.calls.filter(([url]) => String(url).endsWith('/download')).map(([url]) => url))
+    .toEqual([`${version}/artifacts/replay-row/download`])
+  expect(request).toHaveBeenCalledWith(`${version}/artifacts/replay-row/download`, expect.objectContaining({
+    headers: { 'X-VF-Tab': 'b'.repeat(43) },
+  }))
+  expect(screen.queryByText(binary)).not.toBeInTheDocument()
 })

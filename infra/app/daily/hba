@@ -1,0 +1,4 @@
+local all postgres peer
+local veriforge vf_writer peer map=daily
+local veriforge vf_reader peer map=daily
+local all all reject

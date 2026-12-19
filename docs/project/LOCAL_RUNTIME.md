@@ -1,5 +1,7 @@
 # Local Linux runtime (VF-021)
 
+For everyday recorded investigation access, follow the [Windows Workbench guide](DAILY_WORKBENCH.md). Its workspace, peer-only database and restricted application run separately from this development stack.
+
 This development stack uses PostgreSQL for durable state, Valkey for RQ delivery,
 and the curated Linux Verilator worker. Only the API publishes a port, bound to
 `127.0.0.1:18000`. The host Vite UI can proxy `/api` to that address. No model key
