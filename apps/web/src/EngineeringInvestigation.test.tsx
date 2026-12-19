@@ -44,28 +44,40 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe('engineering investigation read-only workbench (mock HTTP)', () => {
 
-  it('selects reviewed local STATUS explicitly and discards it after capability withdrawal', async () => {
-    let localStatusAvailable = true
-    const f = fixture()
-    const request = mockHttp(f, url => {
-      if (url === '/api/health') {
-        return json({ status: 'ok', investigation_api: '1', ...(localStatusAvailable ? { investigation_local_status_enabled: true } : {}) })
-      }
+  it('preserves explicitly selected local STATUS across revalidation and discards it on withdrawal', async () => {
+    const health = { status: 'ok', investigation_api: '1' }
+    const enabled = { ...health, investigation_local_status_enabled: true }
+    const check = vi.fn(async () => json(enabled))
+    const request = mockHttp(fixture(), url => {
+      if (url === '/api/health') return check()
       if (url.endsWith('&admission_schema=local_status')) return json({ items: [], next_cursor: null })
     })
+    const localLists = () => request.mock.calls.filter(([url]) => String(url).endsWith('&admission_schema=local_status'))
     mount()
     const choice = await screen.findByRole('button', { name: 'Local firmware STATUS evidence' })
+    const recheck = screen.getByRole('button', { name: 'Check native view availability' })
     expect(choice).toHaveAttribute('aria-pressed', 'false')
-    expect(request.mock.calls.some(([url]) => String(url).endsWith('&admission_schema=local_status'))).toBe(false)
+    expect(localLists()).toHaveLength(0)
 
     await userEvent.click(choice)
-    await screen.findByText('No investigations on this page')
+    const list = await screen.findByText('No investigations on this page')
     expect(choice).toHaveAttribute('aria-pressed', 'true')
-    expect(request.mock.calls.some(([url]) => String(url).endsWith('&admission_schema=local_status'))).toBe(true)
 
-    localStatusAvailable = false
-    await userEvent.click(screen.getByRole('button', { name: 'Check native view availability' }))
+    let finish!: (response: Response) => void
+    check.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    await userEvent.click(recheck)
+    await waitFor(() => expect(choice).toBeDisabled())
+    expect(list.closest('[hidden][inert]')).toBeInTheDocument()
+    finish(json(enabled))
+    await waitFor(() => expect(list).toBeVisible())
+    expect(list.closest('[inert]')).toBeNull()
+    expect(choice).toHaveAttribute('aria-pressed', 'true')
+    expect(localLists()).toHaveLength(1)
+
+    check.mockResolvedValueOnce(json(health))
+    await userEvent.click(recheck)
     await waitFor(() => expect(choice).not.toBeInTheDocument())
+    expect(list).not.toBeInTheDocument()
     await screen.findByRole('link', { name: 'Download source' })
   })
   it('shows project identity, scoped relations and exact version downloads without native/private text or mutation controls', async () => {

@@ -41,7 +41,7 @@ function InvestigationCapability({ projectId }: { projectId: string }) {
   const capability = health.isSuccess && health.isFetchedAfterMount ? health.data : undefined
   const localStatusEnabled = capability?.localStatusEnabled === true
   const mode: DiscoveryMode = localStatusSelected && localStatusEnabled ? 'local_status' : capability?.mode ?? 'v1'
-  const active = mode === 'v1' || !health.isFetching
+  const checking = mode === 'local_status' ? health.fetchStatus !== 'idle' : health.isFetching
 
   useEffect(() => {
     if (!health.isFetching && !localStatusEnabled) setLocalStatusSelected(false)
@@ -49,18 +49,23 @@ function InvestigationCapability({ projectId }: { projectId: string }) {
 
   let availability = 'Using v1 recorded views. Native views require a fresh, supported capability response.'
   if (mode === 'all' && health.isFetching) availability = 'Revalidating native recorded-view capability…'
-  else if (mode === 'local_status' && health.isFetching) availability = 'Revalidating local STATUS access…'
+  else if (mode === 'local_status' && checking) availability = 'Revalidating local STATUS access…'
   else if (mode === 'all') availability = 'Native recorded views supported. This capability does not establish tool or model readiness.'
   else if (mode === 'local_status') availability = 'Reviewed local firmware STATUS evidence is available.'
 
+  // Only an explicitly selected, successful review can enter local_status. Keep
+  // its observers mounted through a poll so re-enabling a stale list does not
+  // discard the selected replay. Failure or withdrawal changes the keyed mode.
+  const investigations = <ProjectInvestigations key={`${scope}:${mode}`} projectId={projectId} mode={mode}
+    scope={scope} active={mode !== 'all' || !checking} />
   return <>
     <div className="actions" role="group" aria-label="Recorded evidence controls">
       <p className="meta">{availability}</p>
-      <button disabled={health.isFetching} onClick={() => void health.refetch()}>Check native view availability</button>
-      {localStatusEnabled && <button type="button" aria-pressed={mode === 'local_status'} disabled={health.isFetching}
+      <button disabled={checking} onClick={() => void health.refetch()}>Check native view availability</button>
+      {localStatusEnabled && <button type="button" aria-pressed={mode === 'local_status'} disabled={health.fetchStatus !== 'idle'}
         onClick={() => setLocalStatusSelected(selected => !selected)}>Local firmware STATUS evidence</button>}
     </div>
-    <ProjectInvestigations key={`${scope}:${mode}`} projectId={projectId} mode={mode} scope={scope} active={active}/>
+    {mode === 'local_status' ? <div hidden={checking} inert={checking}>{investigations}</div> : investigations}
   </>
 }
 
