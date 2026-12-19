@@ -1,4 +1,7 @@
 # Published evidence identities cover exact bytes, including line endings.
+# The installed daily release verifies this definition before every Open.
+compose.daily.yaml text eol=lf
+infra/app/daily/** text eol=lf
 docs/evidence/** -text
 targets/kicad/** -text
 docs/project/KICAD.md -text
