@@ -18,7 +18,7 @@ A local engineering workbench for checking hardware and firmware behavior. Turn 
 
 ## Project status
 
-Engineering snapshot as of **3 December 2026 (Malaysia time)**. The current milestone is a qualified local path from an exact design and stimulus to a checked result, replay, candidate comparison and Workbench readback.
+The [daily Windows Workbench](docs/project/DAILY_WORKBENCH.md) opens recorded investigations in a persistent local workspace. The restored firmware STATUS replay has its own version-bound 248-byte download. Execution remains a separate development workflow.
 
 | Area | Evidence and current boundary |
 | --- | --- |
@@ -31,6 +31,12 @@ Engineering snapshot as of **3 December 2026 (Malaysia time)**. The current mile
 The [support matrix](docs/project/SUPPORT_MATRIX.md) describes supported configurations and the separate Import, Execute and Repair gates. The [recorded examples](docs/project/DEMO.md) explain what each result establishes.
 
 ## Get started
+
+### Recorded investigations on Windows
+
+Open **VerifForge-Next.cmd** to install once, select a workspace and pair a browser. Daily Open reuses the approved installation and PostgreSQL storage. No model key or simulator is required for these reads. A public clone starts without private evidence. See [setup, reconnect and backup](docs/project/DAILY_WORKBENCH.md).
+
+### Development and execution
 
 To inspect results without installing tools, start with the [recorded examples](docs/project/DEMO.md). For local development, install Git, Docker with Compose v2, and Node.js 24 with npm. Use Linux containers on Windows.
 

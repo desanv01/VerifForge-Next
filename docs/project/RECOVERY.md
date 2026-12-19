@@ -1,5 +1,7 @@
 # Recovery qualification
 
+For a persistent successor workspace, use the [daily backup and isolated verification procedure](DAILY_WORKBENCH.md#backup-and-isolated-verification). The older procedure below is specific to the historical database.
+
 Issue [#5](https://github.com/desanv01/VerifForge/issues/5) includes controlled
 worker/API/broker interruption, lease rejection, running-process cancellation,
 and isolated backup restore. These are separate acceptance gates. As of

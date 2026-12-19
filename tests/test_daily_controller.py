@@ -185,13 +185,30 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn(marker, run.call_args.kwargs["env"].values())
         self.assertIn("permission", str(exc.exception).lower())
 
+    def test_restore_compares_only_equivalent_literal_array_casts(self):
+        left = "CHECK (((domain)::text = ANY ((ARRAY['vivado'::character varying, 'kicad'::character varying])::text[])))"
+        right = "CHECK (((domain)::text = ANY (ARRAY[('vivado'::character varying)::text, ('kicad'::character varying)::text])))"
+        self.assertEqual(backup._canonical_check(right), left)
+        for old, new in (("kicad", "other"), ("::text", "::name"), ("ANY", "ALL"),
+                         ("character varying", "character"), ("'vivado'", "fn()")):
+            self.assertNotEqual(backup._canonical_check(right.replace(old, new)), left)
+
+    def test_opening_a_verification_clone_does_not_change_the_default(self):
+        workspace.remember_workspace(self.ws)
+        self.ws.state["snapshot"] = "isolated"
+        original = self.ws.root
+        self.ws.root = original.parent / "Clone"
+        workspace.remember_workspace(self.ws)
+        self.assertEqual(support.read(workspace.HOME / "last.json"), {"workspace": str(original)})
+
     def test_backup_rejects_source_restore_busy_clone_and_same_size_dump_replacement(self):
         ws = self.ws
         ws.state.update(empty=True, baseline={"artifact_count": 0})
         for name in ("packet", "artifacts"):
             (ws.root / name).mkdir()
         ws.client = Mock(return_value=ws.state["baseline"])
-        ws.sql = Mock(return_value=json.dumps({"sealed": True, "tables": dict.fromkeys(backup._TABLES)}))
+        ws.sql = Mock(return_value=json.dumps({"sealed": True, "tables": dict.fromkeys(backup._TABLES),
+                                               "definitions": [], "schema_sha256": support.digest(b"[]")}))
         with patch.object(backup, "docker", return_value=b"PGDMP1") as docker:
             path = backup.backup(ws)
             manifest = backup.load_backup(path)

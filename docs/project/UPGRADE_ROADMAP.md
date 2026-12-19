@@ -1,5 +1,11 @@
 # VerifForge Next upgrade roadmap
 
+## Daily local access · 20 December 2026
+
+The [Windows reader](DAILY_WORKBENCH.md) provides a persistent successor workspace, explicit recorded import, fresh reader authorization, Workbench selection recovery and isolated backup checks. The saved STATUS replay retains its own attempt and binary row across reader and PostgreSQL replacement. See [PR 90](https://github.com/desanv01/VerifForge-Next/pull/90). Original-data adoption, controlled active-job interruption, a witnessed host reboot and desktop packaging remain separate.
+
+## Earlier engineering snapshot
+
 Engineering snapshot as of **6 December 2026 (Malaysia time)**. VerifForge Next continues the local engineering investigation workbench from the [original VerifForge revision](https://github.com/desanv01/VerifForge/tree/5453a5759af8d3529f2226ca9880f46eac618c18).
 
 The first integration target is one supported current path from an exact design and requirement through a real experiment, independent verdict, replay, checked candidate, and workbench readback. Implementation, import, execution and repair each have distinct evidence. Historical demonstrations retain their original scope.

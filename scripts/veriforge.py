@@ -11,7 +11,7 @@ import webbrowser
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
-from daily.workspace import DEFAULT, finish_setup, perform, register, select
+from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
 
 ACTIONS = ("install", "create", "open", "status", "reconnect", "restart-api", "restart-db",
            "stop", "recover", "verify", "withdraw", "approve", "backup", "restore", "retire-clone", "logs",
@@ -56,7 +56,7 @@ def run(args):
             else:
                 result = perform(ws, action)
             if action in ("open", "create", "reconnect"):
-                save(HOME / "last.json", {"workspace": str(root)})
+                remember_workspace(ws)
             audit(ws, action, result["state"], start)
             return result
         except Exception:
@@ -84,6 +84,16 @@ def display(args):
                 print("Pair this browser with code", session["pairing_code"], "(private)")
             if not args.no_browser:
                 webbrowser.open(result["url"])
+        elif args.action == "status":
+            print(f'{result["workspace"]}   |   {result["state"]}   |   {result.get("access", result["phase"])}')
+            print(f'PostgreSQL    {result["database"]}     Workbench    {result["reader"]}')
+            print(f'Free space    {result["free_gib"]} GiB on the workspace drive')
+            for name, value in result["optional"].items():
+                print(f'{name:14}{value}')
+            print("Recorded access requires no optional tools. DeepSeek Flash is disabled.")
+        elif args.action == "backup":
+            print("Snapshot saved. Use Restore on a separate folder to verify it.")
+            print(result["snapshot"])
         else:
             print(json.dumps(result, indent=2))
         return 0
@@ -100,6 +110,10 @@ def menu(args):
     while True:
         print("\nVerifForge Next   |   Recorded investigations")
         print("Workspace:", args.workspace)
+        if not (HOME / "installed.json").exists():
+            print("First use: Install, then create or choose a workspace.")
+        elif not (Path(args.workspace) / "workspace.json").exists():
+            print("Choose a registered folder or create a new workspace here.")
         print(" 1  Open or reconnect      2  Status and optional tools    3  Stop")
         print(" 4  Choose folder          5  Create workspace             6  Install")
         print(" 7  Restart reader         8  Restart database             9  Backup")
@@ -127,6 +141,18 @@ def menu(args):
             args.online = input("Download locked dependencies instead of using the reviewed local cache? [y/N] ").lower() == "y"
         if args.action == "approve" and input("Approve the registered workspace and pinned installation? [y/N] ").lower() != "y":
             continue
+        if args.action in {"open", "restart-api", "restart-db"}:
+            try:
+                selected = select(local_path(args.workspace))
+                if (selected.state.get("access_expires") or float("inf")) <= time.time():
+                    if input("Access expired. Verify and approve this workspace again? [y/N] ").lower() != "y":
+                        continue
+                    args.action = "approve"
+                    if display(args):
+                        continue
+                    args.action = "restart-api" if option != "8" else "restart-db"
+            except (Hold, ValueError, KeyError, TypeError, OSError):
+                pass  # The ordinary command reports a sanitized diagnostic.
         display(args)
 
 

@@ -22,6 +22,12 @@ def select(root):
     return ws
 
 
+def remember_workspace(ws):
+    # Opening an isolated verification target must not redirect the owner's next launch.
+    if not ws.state.get("snapshot"):
+        save(HOME / "last.json", {"workspace": str(ws.root)})
+
+
 def register(root, engine_id, packet=None, snapshot=None):
     require(root.parent != root and (not root.exists() or root.is_dir() and not any(root.iterdir())),
             "Create requires a new, empty directory. Use Open for existing records.")
@@ -161,7 +167,7 @@ def status(ws):
                   provider="DeepSeek Flash disabled", usage="recorded only",
                   free_gib=shutil.disk_usage(ws.root).free // 2**30)
     if state["phase"] != "ready":
-        result["state"] = "setup incomplete"
+        result["state"] = "retired" if state["phase"] == "retired" else "setup incomplete"
         return result
     ws.vol("data")
     for role, field in (("db", "database"), ("reader", "reader")):
@@ -171,7 +177,16 @@ def status(ws):
             result["state"] = "partial"
     if result["reader"] == result["database"] == "running":
         probe = ws.probe()
-        result.update(state=probe["state"], url=probe["url"], generation=probe["generation"])
+        # The controller has no browser credential, so its own request will be unpaired
+        # even when the owner's tab is connected.
+        result.update(state="available" if probe["state"] == "unpaired" else probe["state"],
+                      url=probe["url"], generation=probe["generation"])
+    if not state["trusted"]:
+        result["access"] = "withdrawn"
+    elif (state.get("access_expires") or float("inf")) <= time.time():
+        result["access"] = "confirm review"
+    else:
+        result["access"] = "approved"
     return result
 
 
@@ -209,7 +224,8 @@ def perform(ws, action):
         require(ws.state["phase"] == "ready", "Finish setup before backup.")
         return {"state": "snapshot created", "snapshot": str(backup(ws))}
     if action == "retire-clone":
-        require(ws.state.get("snapshot") and ws.state["phase"] == "ready",
+        require(ws.state.get("snapshot") and ws.state.get("clone_check") == "matched"
+                and ws.state["phase"] == "ready",
                 "Only a verified disposable restore can be retired.")
         ws.stop()
         ws.retire_volume("data")

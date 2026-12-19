@@ -59,6 +59,7 @@ WITH relations AS (
 SELECT jsonb_build_object(
     'schema_sha256', (SELECT encode(sha256(convert_to(jsonb_agg(item ORDER BY item)::text,'UTF8')),'hex')
                       FROM definitions),
+    'definitions', (SELECT jsonb_agg(item ORDER BY item) FROM definitions),
     'tables', (SELECT jsonb_object_agg(name,jsonb_build_object('rows',n,'sha256',pin)) FROM contents),
     'sealed', (SELECT NOT rolcanlogin FROM pg_roles WHERE rolname='vf_writer')
         AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename='vf_writer')
@@ -69,8 +70,30 @@ COMMIT;
 """
 
 
+_ENUM_VALUE = r"\('[a-z_]+'::character varying\)::text"
+_ENUM_ARRAY = re.compile(r" = ANY \(ARRAY\[(" + _ENUM_VALUE + r"(?:, " + _ENUM_VALUE + r")*)\]\)")
+
+
+def _canonical_check(expression):
+    # PG16 may deparse a restored varchar[]::text[] check as element-wise
+    # text coercions. Only this literal-only ANY form is interchangeable.
+    def normalize(match):
+        items = [v[1:-7] for v in match[1].split(", ")]  # strip '(' and ')::text'
+        return " = ANY ((ARRAY[" + ", ".join(items) + "])::text[])"
+    return _ENUM_ARRAY.sub(normalize, expression)
+
+
 def _census(ws):
     census = json.loads(ws.sql(_CENSUS))
+    definitions = census.pop("definitions")
+    # Require an exact round trip before normalizing the narrow PG16 rendering.
+    def fingerprint():
+        return digest(json.dumps(definitions, ensure_ascii=False).encode())
+    require(fingerprint() == census["schema_sha256"], "Unexpected schema encoding.")
+    for item in definitions:
+        if item[0] == "constraint" and item[4].startswith("CHECK ("):
+            item[4] = _canonical_check(item[4])
+    census["schema_sha256"] = fingerprint()
     require(census["sealed"] is True and set(census["tables"]) == set(_TABLES),
             "Unsettled writer or invalid schema. Check workspace recovery.")
     return census
