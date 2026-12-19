@@ -42,8 +42,9 @@ jobs:
           def classify(paths, force=False):
               shared = force or any(p.startswith('.github/workflows/') for p in paths)
               python = shared or any(
-                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/'))
-                  or p in ('pyproject.toml', 'uv.lock', 'alembic.ini') for p in paths)
+                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/', 'scripts/daily/'))
+                  or p in ('pyproject.toml', 'uv.lock', 'alembic.ini', 'compose.daily.yaml',
+                           'VerifForge-Next.cmd', 'scripts/veriforge.py', 'scripts/veriforge.ps1') for p in paths)
               web = shared or any(p.startswith('apps/web/') for p in paths)
               fifo = shared or any(
                   p.startswith(('src/veriforge/rtl/', 'src/veriforge/contracts/',

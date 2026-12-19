@@ -1,0 +1,199 @@
+"""Local Group 03 snapshot and verification on a separately owned, fresh cluster."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+
+from .support import HOME, PACKET, digest, docker, files, local_path, read, require, save, verify_packet
+
+
+_CONNECTION = ("--no-password", "--host=/socket", "--port=5432", "--username=postgres",
+               "--dbname=veriforge", "--no-owner", "--no-acl")
+_TABLES = """alembic_version projects investigations investigation_versions investigation_artifacts
+investigation_execution_links contracts campaigns attempts experiments attempt_experiments dispatches
+run_events findings replay_links evidence_exports planner_states planner_feedback planner_rounds
+planner_intents planner_model_calls planner_reservations planner_cleanup planner_runtime_slots
+repair_jobs repair_cases eda_repair_jobs""".split()
+
+# Only fixed schema-15 names are interpolated. No table, command or SQL comes
+# from the archive manifest. Digest ordered row hashes to retain multiplicity.
+_ROWS = " UNION ALL ".join(f"""
+    SELECT '{table}' AS name, count(*) AS n,
+           encode(sha256(convert_to(coalesce(string_agg(h, '' ORDER BY h), ''),'UTF8')),'hex') AS pin
+    FROM (SELECT encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') AS h FROM public.{table} r) s
+""" for table in _TABLES)
+
+# Compare logical definitions, independent of physical relation OIDs, heap order
+# and cluster-local ACLs. The new cluster gets its own grants after restoration.
+_CENSUS = """
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL timezone='UTC';
+SET LOCAL search_path=pg_catalog;
+SET LOCAL bytea_output='hex';
+SET LOCAL statement_timeout='10s';
+WITH relations AS (
+    SELECT oid, relname, relkind, relowner FROM pg_class WHERE relnamespace='public'::regnamespace
+), definitions AS (
+    SELECT jsonb_build_array('relation',relname,relkind,pg_get_userbyid(relowner)) AS item FROM relations
+    UNION ALL
+    SELECT jsonb_build_array('column',r.relname,a.attname,format_type(a.atttypid,a.atttypmod),
+                             a.attnotnull,pg_get_expr(d.adbin,d.adrelid))
+      FROM relations r JOIN pg_attribute a ON a.attrelid=r.oid
+      LEFT JOIN pg_attrdef d ON d.adrelid=r.oid AND d.adnum=a.attnum
+      WHERE r.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
+    UNION ALL
+    SELECT jsonb_build_array('constraint',r.relname,c.conname,c.convalidated,pg_get_constraintdef(c.oid))
+      FROM relations r JOIN pg_constraint c ON c.conrelid=r.oid
+    UNION ALL
+    SELECT jsonb_build_array('index',pg_get_indexdef(oid)) FROM relations WHERE relkind='i'
+    UNION ALL
+    SELECT jsonb_build_array('trigger',t.tgenabled,pg_get_triggerdef(t.oid))
+      FROM relations r JOIN pg_trigger t ON t.tgrelid=r.oid WHERE NOT t.tgisinternal
+    UNION ALL
+    SELECT jsonb_build_array('function',pg_get_functiondef(oid)) FROM pg_proc
+      WHERE pronamespace='public'::regnamespace
+), contents AS (""" + _ROWS + """)
+SELECT jsonb_build_object(
+    'schema_sha256', (SELECT encode(sha256(convert_to(jsonb_agg(item ORDER BY item)::text,'UTF8')),'hex')
+                      FROM definitions),
+    'tables', (SELECT jsonb_object_agg(name,jsonb_build_object('rows',n,'sha256',pin)) FROM contents),
+    'sealed', (SELECT NOT rolcanlogin FROM pg_roles WHERE rolname='vf_writer')
+        AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename='vf_writer')
+        AND NOT EXISTS (SELECT FROM pg_constraint WHERE connamespace='public'::regnamespace AND NOT convalidated)
+        AND NOT EXISTS (SELECT FROM pg_trigger t JOIN relations r ON t.tgrelid=r.oid WHERE t.tgenabled='D')
+);
+COMMIT;
+"""
+
+
+def _census(ws):
+    census = json.loads(ws.sql(_CENSUS))
+    require(census["sealed"] is True and set(census["tables"]) == set(_TABLES),
+            "Unsettled writer or invalid schema. Check workspace recovery.")
+    return census
+
+
+def _storage(root, empty):
+    for folder in (root / "packet", root / "artifacts"):
+        require(local_path(folder) == folder and folder.is_dir(), "Missing or linked backup storage.")
+    packet = files(root / "packet")
+    require(packet == ({} if empty else PACKET), "Unexpected backup packet.")
+    if not empty:
+        verify_packet(root / "packet")
+    return {"packet": packet, "artifacts": files(root / "artifacts")}
+
+
+def _registry(path):
+    folder = HOME / "BackupRegistry"
+    require(local_path(folder) == folder, "Unexpected backup registry location.")
+    return folder / (path.name + ".json")
+
+
+def _verified_dump(path, manifest):
+    dump = path / "database.dump"
+    require(local_path(dump) == dump and dump.is_file() and dump.stat().st_size == manifest["dump_bytes"],
+            "Backup file missing or truncated.")
+    raw = dump.read_bytes()
+    require(raw.startswith(b"PGDMP") and digest(raw) == manifest["dump_sha256"], "Backup digest mismatch.")
+    return raw
+
+
+def load_backup(path):
+    """Only a backup recorded independently on this installation may reach pg_restore."""
+    path = local_path(path)
+    require(path.parent == HOME / "Backups" and re.fullmatch("[0-9a-f]{32}", path.name)
+            and path.is_dir(), "Select a registered local backup.")
+    pointer = read(_registry(path))
+    header = path / "manifest.json"
+    require(local_path(header) == header and header.is_file() and header.stat().st_size <= 1_048_576,
+            "Invalid backup manifest.")
+    raw = header.read_bytes()
+    require(Path(pointer["path"]) == path and pointer["sha256"] == digest(raw),
+            "Unregistered or modified backup.")
+    manifest = json.loads(raw)
+    require(manifest["format"] == "veriforge.daily.v1" and manifest["snapshot"] == path.name,
+            "Unsupported backup format or identity.")
+    _verified_dump(path, manifest)
+    require(_storage(path, manifest["empty"]) == {k: manifest[k] for k in ("packet", "artifacts")},
+            "Backup evidence changed.")
+    return manifest
+
+
+def _reader(ws, baseline):
+    observed = ws.client("empty" if ws.state["empty"] else "inspect")
+    require(observed == baseline, "Independent reader found a different investigation or evidence.")
+
+
+def backup(ws):
+    """Run under the launcher's exclusive workspace lock. Do not archive session files."""
+    ws.verify_install()
+    server = ws.ensure_db()
+    state = ws.state
+    _reader(ws, state["baseline"])
+    storage = _storage(ws.root, state["empty"])
+    before = _census(ws)
+    path = HOME / "Backups" / secrets.token_hex(16)
+    require(local_path(path) == path and not _registry(path).exists(), "Unexpected backup location.")
+    path.mkdir(parents=True, exist_ok=False)
+    raw = docker("exec", "--user", "70:70", server, "pg_dump", *_CONNECTION,
+                 "--format=custom", "--schema=public", "--no-security-labels", "--no-comments",
+                 step="Create private daily snapshot", limit=120)
+    require(raw.startswith(b"PGDMP"), "Invalid PostgreSQL archive.")
+    with (path / "database.dump").open("xb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    for name in storage:
+        shutil.copytree(ws.root / name, path / name, symlinks=True)
+    require(_storage(path, state["empty"]) == storage == _storage(ws.root, state["empty"])
+            and ws.ensure_db() == server and _census(ws) == before, "Workspace changed during backup.")
+    manifest = {key: state[key] for key in ("id", "data_id", "cluster", "oid", "release", "baseline", "empty")}
+    manifest.update(storage, format="veriforge.daily.v1", snapshot=path.name, census=before,
+                    created_at=datetime.now(timezone.utc).isoformat(), dump_bytes=len(raw), dump_sha256=digest(raw))
+    _verified_dump(path, manifest)
+    header = path / "manifest.json"
+    save(header, manifest)
+    encoded = header.read_bytes()
+    require(json.loads(encoded) == manifest, "Backup manifest write failed.")
+    save(_registry(path), {"path": str(path), "sha256": digest(encoded)})
+    require(load_backup(path) == manifest, "Backup recheck failed.")
+    return path
+
+
+def _clone(ws, path, manifest):
+    require(load_backup(path) == manifest, "Backup changed during verification.")
+    require(ws.state["id"] != manifest["id"] and ws.state["cluster"] != manifest["cluster"]
+            and ws.state["data_id"] == manifest["data_id"] and ws.state["empty"] == manifest["empty"]
+            and ws.state["release"] == manifest["release"],
+            "Restore requires a separate fresh workspace and matching installation.")
+    return ws.ensure_db()
+
+
+def restore_db(ws, path, manifest):
+    """A single transaction on a freshly created veriforge DB. No clean, replace or role restore."""
+    server = _clone(ws, path, manifest)
+    fresh = ws.sql("""
+        SELECT current_database()='veriforge' AND current_user='postgres'
+          AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
+          AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace)
+          AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('vf_reader','vf_writer'))
+          AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+                          AND pid<>pg_backend_pid() AND backend_type='client backend')
+    """)
+    require(fresh == "t", "Restore requires a new empty database with no active clients.")
+    raw = _verified_dump(local_path(path), manifest)
+    docker("exec", "-i", "--user", "70:70", server, "pg_restore", *_CONNECTION,
+           "--single-transaction", "--exit-on-error", "--schema=public",
+           data=raw, step="Restore registered backup to isolated clone", limit=120)
+
+
+def verify_clone(ws, path, manifest):
+    """Called after the controller independently recreates and seals the clone roles."""
+    _clone(ws, path, manifest)
+    ws.verify_install()
+    require(_storage(ws.root, manifest["empty"]) == {k: manifest[k] for k in ("packet", "artifacts")}
+            and _census(ws) == manifest["census"], "Restored files, table content or schema differ.")
+    _reader(ws, manifest["baseline"])

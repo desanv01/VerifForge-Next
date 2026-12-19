@@ -1,0 +1,149 @@
+"""Windows launcher and menu for personal, recorded-only workspaces."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import webbrowser
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from daily.install import install
+from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
+from daily.workspace import DEFAULT, finish_setup, perform, register, select
+
+ACTIONS = ("install", "create", "open", "status", "reconnect", "restart-api", "restart-db",
+           "stop", "recover", "verify", "withdraw", "approve", "backup", "restore", "retire-clone", "logs")
+DEFAULT_PACKET = ROOT / ".coordination/group-02/install/evidence"
+
+
+def audit(ws, action, outcome, start):
+    path = ws.record.parent / ws.owner / "events.json"
+    events = read(path) if path.exists() else []
+    events.append(dict(time=datetime.now(timezone.utc).isoformat(), action=action,
+                       result=outcome, seconds=round(time.monotonic() - start, 2)))
+    save(path, events[-80:])
+
+
+def run(args):
+    action = args.action
+    if action == "install":
+        return install(args.online)
+    root = local_path(args.workspace)
+    require(root.name and root.name.isprintable() and len(root.name) <= 128, "Invalid workspace name.")
+    lock = digest(str(root).casefold().encode())
+    start = time.monotonic()
+    with exclusive(HOME / "Locks" / lock):
+        if action in ("create", "restore"):
+            require(action != "restore" or args.snapshot, "Choose a verified backup snapshot.")
+            packet = local_path(args.packet) if args.packet and action == "create" else None
+            snapshot = local_path(args.snapshot) if action == "restore" else None
+            ws = register(root, engine(), packet, snapshot)
+        else:
+            ws = select(root)
+            if action == "logs":
+                return {"events": read(ws.record.parent / ws.owner / "events.json")}
+            require(ws.release["engine"] == engine(), "Different Docker engine. Return to the approved engine.")
+        try:
+            if action in ("create", "restore"):
+                finish_setup(ws)
+                result = ws.open()
+            else:
+                result = perform(ws, action)
+            if action in ("open", "create", "reconnect"):
+                save(HOME / "last.json", {"workspace": str(root)})
+            audit(ws, action, result["state"], start)
+            return result
+        except Exception:
+            audit(ws, action, "held", start)
+            raise
+
+
+def display(args):
+    try:
+        result = run(args)
+        if args.json:
+            print(json.dumps(result, sort_keys=True))
+        elif args.action in ("create", "restore", "open", "reconnect", "restart-api", "restart-db"):
+            # Never put the pairing code in logs, argv, URLs or JSON output.
+            print("Ready for recorded investigations  | ", Path(args.workspace).name)
+            print(result["url"])
+            if sys.stdout.isatty():
+                ws = select(local_path(args.workspace))
+                session = read(ws.control / "session.json")
+                require(session["generation"] == result["generation"], "Session changed. Reopen the workspace.")
+                print("Pair this browser with code", session["pairing_code"], "(private)")
+            if not args.no_browser:
+                webbrowser.open(result["url"])
+        else:
+            print(json.dumps(result, indent=2))
+        return 0
+    except (Hold, OSError, ValueError, KeyError, TypeError) as exc:
+        message = str(exc) if isinstance(exc, Hold) else "Check workspace files, local permissions and configuration."
+        if args.json:
+            print(json.dumps({"state": "unknown", "reason": message}))
+        else:
+            print("Unable to confirm readiness.", message, file=sys.stderr)
+        return 1
+
+
+def menu(args):
+    while True:
+        print("\nVerifForge Next   |   Recorded investigations")
+        print("Workspace:", args.workspace)
+        print(" 1  Open or reconnect      2  Status and optional tools    3  Stop")
+        print(" 4  Choose folder          5  Create workspace             6  Install")
+        print(" 7  Restart reader         8  Restart database             9  Backup")
+        print(" R  Recover setup          V  Verify saved records         L  Logs")
+        print(" W  Withdraw access        A  Approve access               Q  Close menu")
+        option = input("Choose an action (Enter to open): ").strip().lower() or "1"
+        if option == "q":
+            return 0
+        if option == "4":
+            args.workspace = input("Existing or new local folder: ").strip().strip('"') or args.workspace
+            continue
+        args.action = {"1": "open", "2": "status", "3": "stop", "5": "create", "6": "install",
+                       "7": "restart-api", "8": "restart-db", "9": "backup", "r": "recover",
+                       "v": "verify", "l": "logs", "w": "withdraw", "a": "approve"}.get(option)
+        if not args.action:
+            continue
+        if args.action == "create":
+            print("Creates dedicated Docker storage. Copying the folder alone does not back up the database.")
+            args.packet = None
+            if DEFAULT_PACKET.exists() and input("Trust and import the verified four-case STATUS packet? [y/N] ").lower() == "y":
+                args.packet = DEFAULT_PACKET
+            elif input("Create an empty recorded workspace? [y/N] ").lower() != "y":
+                continue
+        if args.action == "install":
+            args.online = input("Download locked dependencies instead of using the reviewed local cache? [y/N] ").lower() == "y"
+        if args.action == "approve" and input("Approve the registered workspace and pinned installation? [y/N] ").lower() != "y":
+            continue
+        display(args)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", choices=ACTIONS)
+    parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--packet", type=Path, help="Explicitly approve and import the pinned STATUS input directory")
+    parser.add_argument("--snapshot", type=Path, help="Registered backup to verify in a new clone")
+    parser.add_argument("--json", action="store_true", help="Machine output, no browser or pairing code")
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--online", action="store_true", help="Allow package downloads during Install")
+    args = parser.parse_args()
+    if sys.version_info < (3, 12) or os.name != "nt":
+        parser.error("Use Windows with Python 3.12 or newer.")
+    if args.action in {"create", "restore", "retire-clone", "approve"} and not args.workspace:
+        parser.error("Specify the exact target with --workspace.")
+    if not args.workspace:
+        args.workspace = DEFAULT
+        try:
+            args.workspace = Path(read(HOME / "last.json")["workspace"])
+        except (Hold, OSError, ValueError, TypeError, KeyError):
+            pass
+    return display(args) if args.action else menu(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
