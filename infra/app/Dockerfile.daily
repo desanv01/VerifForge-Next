@@ -1,0 +1,13 @@
+# The controller provides only canonical Git files and the built web assets.
+ARG BASE
+FROM ${BASE}
+WORKDIR /app
+ENV PATH="/opt/app-venv/bin:${PATH}" PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY src src
+COPY migrations migrations
+COPY targets targets
+COPY alembic.ini pins.json ./
+COPY web web
+ENTRYPOINT []
+USER 1:1
+CMD ["python", "-m", "veriforge.api.local_workbench"]

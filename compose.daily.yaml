@@ -1,0 +1,72 @@
+# The Windows controller supplies explicit identities, existing storage and a private socket.
+# Deliberately independent from the development Compose project and its workers.
+x-locked: &locked
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  mem_limit: 640m
+  cpus: 2
+  restart: "no"
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"]
+  labels:
+    io.veriforge.workspace: ${VF_OWNER:?}
+    io.veriforge.operation: ${VF_OP:?}
+services:
+  db:
+    <<: *locked
+    container_name: ${VF_PREFIX:?}-db
+    image: ${VF_PG:?}
+    user: "70:70"
+    network_mode: none
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test "$$(cat "$$PGDATA/PG_VERSION")" = 16
+        test "$$(LC_ALL=C pg_controldata "$$PGDATA" | awk '/Database system identifier/ {print $$NF}')" = "${VF_CLUSTER:?}"
+        exec postgres -D "$$PGDATA" -h '' -k /socket -c unix_socket_permissions=0770 -c hba_file=/policy/hba -c ident_file=/policy/ident -c shared_buffers=32MB -c max_connections=16
+    volumes:
+      - data:/var/lib/postgresql/data
+      - socket:/socket
+      - type: bind
+        source: ${VF_POLICY:?}
+        target: /policy
+        read_only: true
+        bind: {create_host_path: false}
+  reader:
+    <<: *locked
+    container_name: ${VF_PREFIX:?}-reader
+    image: ${VF_APP:?}
+    user: "1:1"
+    group_add: ["70"]
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:${VF_PORT:?}:8000"
+    environment:
+      VF_WORKSPACE_ID: ${VF_DATA_ID:?}
+      DATABASE_URL: postgresql+psycopg://vf_reader@/veriforge?host=/socket
+      VERIFORGE_DATABASE_URL: postgresql+psycopg://vf_reader@/veriforge?host=/socket
+    volumes:
+      - socket:/socket:ro
+      - type: bind
+        source: ${VF_PACKET:?}
+        target: /packet
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${VF_CONTROL:?}
+        target: /control
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${VF_PREFS:?}
+        target: /prefs
+        bind: {create_host_path: false}
+volumes:
+  data:
+    external: true
+    name: ${VF_PREFIX:?}-data
+  socket:
+    external: true
+    name: ${VF_PREFIX:?}-socket
