@@ -115,9 +115,6 @@ def invoke(args, *, step, data=None, env=None, limit=40, cwd=ROOT):
                 reason = hint
                 break
         # Narrow application diagnostics without copying stderr into support records.
-        code = re.search(rb"^VF_DAILY_ERROR: ([A-Z0-9_]{1,50})$", result.stderr, re.M)
-        if code:
-            reason = code[1].decode()
         raise Hold(f"{step} failed ({result.returncode}). {reason}")
     return result.stdout
 
@@ -137,7 +134,7 @@ def engine():
                    step="Check local Docker Desktop context", limit=8)
     require(endpoint == "npipe:////./pipe/dockerDesktopLinuxEngine",
             "Use the local Docker Desktop Linux engine. Remote contexts are unsupported.")
-    value = cli("info", "--format", "{{.OSType}} {{.ID}}", limit=10,
+    value = cli("info", "--format", "{{.OSType}} {{.ID}}", limit=30,
                 step="Connect to Docker Desktop (start the Linux engine and retry)")
     require(re.fullmatch(r"linux [a-zA-Z0-9:-]+", value), "Unknown Docker engine.")
     return value

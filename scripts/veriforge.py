@@ -44,6 +44,9 @@ def run(args):
             ws = select(root)
             if action == "logs":
                 return {"events": read(ws.record.parent / ws.owner / "events.json")}
+            if action == "withdraw":
+                (local_path(ws.control) / "session.json").unlink(missing_ok=True)
+                ws.persist(trusted=False)
             require(ws.release["engine"] == engine(), "Different Docker engine. Return to the approved engine.")
         try:
             if action in ("create", "restore"):

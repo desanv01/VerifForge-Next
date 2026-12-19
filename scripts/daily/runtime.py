@@ -277,7 +277,10 @@ class Runtime:
                     status = json.loads(response.read(8192))
                 require(status["workspace_id"] == self.owner and status["generation"] == self.state["generation"]
                         and status["release_id"] == self.release["head"], "Different application on the local port.")
-                return dict(status, url=endpoint + "/")
+                require(status["state"] in ("ready", "unpaired", "expired", "withdrawn", "locked", "unavailable"),
+                        "Unknown reader state.")
+                return {key: status[key] for key in ("state", "generation", "workspace_id", "release_id")} | {
+                    "url": endpoint + "/"}
             except (OSError, ValueError):
                 if n + 1 < attempts:
                     time.sleep(.4)
@@ -300,7 +303,7 @@ class Runtime:
         port = choose_port(self.state.get("port", 18000))
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
                        port=port, pairing_code=f"{secrets.randbelow(100000000):08d}", expires_at=int(time.time()) + 28740)
-        self.persist(port=port, generation=session["generation"])
+        self.persist(port=port, generation=session["generation"], access_expires=session["expires_at"])
         save(self.control / "session.json", session)
         try:
             self.start_service("reader")

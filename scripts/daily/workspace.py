@@ -86,6 +86,8 @@ def reconcile_services(ws):
 
 def finish_setup(ws):
     s = ws.state
+    require(s["phase"] in {"creating", "initialized", "schema", "grants", "admission", "seal", "inspect"},
+            "This workspace cannot resume setup.")
     ws.verify_install()
     if s["phase"] == "creating":
         require("data" not in s["volumes"], "Initialization uncertain. Retain the volume for diagnosis.")
@@ -121,9 +123,12 @@ def finish_setup(ws):
                        "(SELECT count(*) FROM investigation_artifacts))")
         require(ws.sql("SELECT count(*) FROM pg_stat_activity WHERE usename='vf_writer'") == "0",
                 "The prior writer may still be active.")
-        if count == "0,0,0,0" and not s["empty"] and not s["snapshot"]:
-            ws.persist(admission_intent={"workspace": s["data_id"], "packet": PACKET,
-                                         "operation": "daily-status-v1"})
+        intent = {"workspace": s["data_id"], "packet": PACKET, "operation": "daily-status-v1"}
+        imported = not s["empty"] and not s["snapshot"]
+        if imported and (count != "0,0,0,0" or "admission_intent" in s):
+            require(s.get("admission_intent") == intent, "Missing or changed admission intent.")
+        if count == "0,0,0,0" and imported:
+            ws.persist(admission_intent=intent)
             result = ws.client("admit")
             ws.persist(writer_receipt=result)
         else:
@@ -175,12 +180,12 @@ def perform(ws, action):
     if action == "stop":
         return ws.stop()
     if action == "withdraw":
-        ws.persist(trusted=False)
+        # The caller revokes local session authority before contacting Docker.
         ws.stop_role("reader")
         return {"state": "withdrawn"}
     if action == "approve":
         ws.verify_install()
-        ws.persist(trusted=True)
+        ws.persist(trusted=True, access_expires=None)
         return {"state": "approved", "release": ws.release["head"]}
     if action == "recover":
         reconcile_services(ws)
@@ -206,6 +211,8 @@ def perform(ws, action):
         require(data == ws.state["baseline"], "Stored evidence differs from baseline.")
         return {"state": "verified", "artifacts": data["artifact_count"],
                 "inventory": data.get("artifacts_sha256"), "server_start": ws.state["server_start"]}
+    require(ws.state["trusted"] and (ws.state.get("access_expires") or float("inf")) > time.time(),
+            "Review required. Use Approve for this workspace, then restart the reader.")
     if action == "restart-db":
         ws.stop()
     if action == "restart-api":
