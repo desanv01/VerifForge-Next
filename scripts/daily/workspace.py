@@ -6,7 +6,8 @@ import shutil
 import time
 
 from .runtime import Runtime, OWNER, volume
-from .support import (HOME, PACKET, ROOT, Hold, cli, engine, files, local_path,
+from . import recordings
+from .support import (HOME, PACKET, ROOT, Hold, cli, local_path,
                       read, require, save, verify_packet)
 
 DEFAULT = HOME / "Workspaces" / "Firmware studies"
@@ -39,6 +40,7 @@ def register(root, engine_id, packet=None, snapshot=None):
     if snapshot:
         from .backup import load_backup
         backup = load_backup(snapshot)
+        release = recordings.compatible(HOME, release, backup["release"])
         packet = None if backup["empty"] else snapshot / "packet"
     if packet:
         verify_packet(packet)
@@ -57,6 +59,9 @@ def register(root, engine_id, packet=None, snapshot=None):
     if packet:
         for name in PACKET:
             shutil.copyfile(packet / name, root / "packet" / name)
+        if backup and recordings.enrolled(backup):
+            shutil.copytree(packet / "fifo", root / "packet/fifo", symlinks=True)
+            ws.state["fifo"] = recordings.registration(ws.state, release)
     if snapshot:
         shutil.copytree(snapshot / "artifacts", root / "artifacts", dirs_exist_ok=True, symlinks=True)
         ws.state["files"] = backup["artifacts"]
@@ -161,11 +166,15 @@ def status(ws):
     state = ws.state
     result = dict(workspace=ws.root.name, workspace_id=ws.owner, phase=state["phase"],
                   release=ws.release["head"], trusted=state["trusted"], checked_at=int(time.time()),
+                  fifo_sha256=recordings.enrolled(state),
                   database="stopped", reader="stopped", state="stopped",
                   optional={name: ("detected" if shutil.which(name) else "not on PATH")
                             for name in ("iverilog", "verilator", "vivado", "kicad-cli")},
                   provider="DeepSeek Flash disabled", usage="recorded only",
                   free_gib=shutil.disk_usage(ws.root).free // 2**30)
+    if state.get("recording_change"):
+        result.update(state="recovery required", access="withdrawn")
+        return result
     if state["phase"] != "ready":
         result["state"] = "retired" if state["phase"] == "retired" else "setup incomplete"
         return result
@@ -199,21 +208,15 @@ def perform(ws, action):
         # The caller revokes local session authority before contacting Docker.
         ws.stop_role("reader")
         return {"state": "withdrawn"}
+    if ws.state.get("recording_change"):
+        require(action == "recover", "Pending recording change. Use Recover before opening or approving.")
+        return recordings.resume(ws, HOME)
+    if action in ("use-installed", "rollback-release", "enroll-fifo", "withdraw-fifo"):
+        return recordings.change(ws, HOME, action)
     if action == "approve":
         ws.verify_install()
         ws.persist(trusted=True, access_expires=None)
         return {"state": "approved", "release": ws.release["head"]}
-    if action == "use-installed":
-        require(ws.state["phase"] == "ready" and not ws.service("reader") and not ws.service("db"),
-                "Stop the verified workspace before selecting a new reader release.")
-        release = read(HOME / "installed.json")
-        require(all(release[k] == ws.release[k] for k in ("engine", "pg", "policy", "compose")),
-                "Installation changes the database platform or policy. Review compatibility separately.")
-        previous = ws.release
-        ws.release = release
-        ws.verify_install()
-        ws.persist(previous_release=previous, release=release, trusted=False)
-        return {"state": "review required", "release": release["head"]}
     if action == "recover":
         reconcile_services(ws)
         if ws.state["phase"] != "ready":
@@ -238,6 +241,7 @@ def perform(ws, action):
         data = ws.client("empty" if ws.state["empty"] else "inspect")
         require(data == ws.state["baseline"], "Stored evidence differs from baseline.")
         return {"state": "verified", "artifacts": data["artifact_count"],
+                "fifo_sha256": recordings.enrolled(ws.state),
                 "inventory": data.get("artifacts_sha256"), "server_start": ws.state["server_start"]}
     require(ws.state["trusted"] and (ws.state.get("access_expires") or float("inf")) > time.time(),
             "Review required. Use Approve for this workspace, then restart the reader.")
