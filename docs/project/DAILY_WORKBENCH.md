@@ -74,6 +74,8 @@ With a verified backup and the matching previous installation retained, use the 
 
 The controller stages files outside the reader mount and records the intended move before the folder becomes visible. The installed reader independently validates the enrolled manifest. A changed or missing enrolled file blocks access. Stop the workspace and use **recover** for a pending transition. Otherwise use **withdraw-fifo** on the stopped workspace to set aside the optional recording and keep the same reader. Use **rollback-release** on a stopped upgraded workspace to return to the compatible prior installation. Both actions require the explicit workspace path and fresh approval. Verify and reopen after review. Preserve the private archive and backups until recovery is established. Never add files to the packet by hand.
 
+During staging the controller records a unique destination before creating the directory and binds its identity before writing any evidence. Recovery preserves recognized partial data outside the served packet and requires renewed approval. If the controller cannot establish that identity, including an interruption immediately after directory creation, keep the workspace stopped and preserve both locations for inspection.
+
 Enrollment changes the catalog, never the original PostgreSQL STATUS investigation. The separate FIFO record has historical campaign and run identifiers. These do not authorize access to a live campaign. No upload, execution, repair, export or AI service is enabled by enrollment.
 
 ## Access and storage

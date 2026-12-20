@@ -169,6 +169,13 @@ class _RecordedProfile:
         if key:
             names.add("fifo")
         _require({path.name for path in self.packet_root.iterdir()} == names)
+        # A bind mount may be read-only to the reader but mutable from the host.
+        # Check the actual current files as well as the initial in-memory lease.
+        if not self.empty:
+            for name, pin in (("LOCAL-REVIEW.json", "review_sha256"),
+                              ("LOCAL-ARTIFACTS.frame", "frame_sha256")):
+                raw = _read(self.packet_root / name, 1 << 20)
+                _require(sha256(raw).hexdigest() == self.baseline[pin])
         if key:
             return load_fifo(self.packet_root / "fifo", key)
         return None

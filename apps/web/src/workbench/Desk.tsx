@@ -28,7 +28,10 @@ const now = () => Math.floor(Date.now() / 1000)
 
 export function Desk({ workspace, signal, saved, checking, checkedAt, refresh, fail }: DeskProps) {
   const { runtime, data, fifo } = workspace
-  const [initial] = useState(() => startState(workspace, saved, location.hash))
+  // The browser preserves history.state across reload and page suspension. A
+  // locally generated fragment awaiting a save is not an explicit incoming link.
+  const [initial] = useState(() => startState(workspace, saved,
+    history.state?.pendingView === location.hash ? '' : location.hash))
   const [issue, problem] = useState(initial.issue)
   const [prefs, render] = useState(initial.state)
   const latest = useRef(prefs)
@@ -48,7 +51,13 @@ export function Desk({ workspace, signal, saved, checking, checkedAt, refresh, f
   const rail = Math.min(maxRail, prefs.rail)
   const index = useMemo(() => buildIndex(workspace), [workspace])
   const [writer] = useState(() => new PreferenceWriter(workspace, signal, saved.revision,
-    ok => notify(ok ? 'View saved' : 'Saving view…'), error => {
+    (ok, state) => {
+      if (state !== latest.current) return
+      if (ok && history.state?.pendingView === location.hash) {
+        history.replaceState({ vf: history.state.vf }, '', location.href)
+      }
+      notify(ok ? 'View saved' : 'Saving view…')
+    }, error => {
       // A failed write cannot turn an optimistic locator into an explicit
       // deep link on reconnect. Let the reader resolve the winning revision.
       history.replaceState(null, '', location.pathname + location.search)
@@ -63,6 +72,7 @@ export function Desk({ workspace, signal, saved, checking, checkedAt, refresh, f
 
   function commit(next: Preferences, defer = false) {
     if (signal.aborted) return
+    history.replaceState({ vf: history.state?.vf, pendingView: location.hash }, '', location.href)
     latest.current = next
     render(next)
     clearTimeout(pending.current)

@@ -398,6 +398,26 @@ it('keeps the scoped address search transient and returns to the same hit on Bac
   expect(request.mock.calls.some(([url]) => String(url).endsWith('/download'))).toBe(false)
 })
 
+it('restores the acknowledged view if the page reloads during an uncommitted navigation', async () => {
+  const { request, saved } = dailyReader()
+  rememberTab(proof)
+  const first = render(<RecordedWorkbench />)
+  await userEvent.selectOptions(await statusCase(), 'candidate')
+  await screen.findByText('View saved')
+  expect(history.state.pendingView).toBeUndefined()
+  const original = request.getMockImplementation()!
+  request.mockImplementation((url, init) => init?.method === 'PUT'
+    ? new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(new Error('closed'))))
+    : original(url, init))
+  await userEvent.selectOptions(await statusCase(), 'bad')
+  expect(history.state.pendingView).toBe(location.hash)
+  expect(saved().state!.tabs[0].case_id).toBe('candidate')
+  first.unmount()
+  render(<RecordedWorkbench />)
+  expect(await statusCase()).toHaveValue('candidate')
+  expect(history.state.pendingView).toBeUndefined()
+})
+
 it('leaves a newer saved view intact and reads it on reconnect after a conflicting write', async () => {
   const { saved, request } = dailyReader()
   rememberTab(proof)

@@ -267,6 +267,7 @@ class WorkbenchTest(unittest.TestCase):
         (packet / "fifo").mkdir(parents=True)
         for name in ("LOCAL-REVIEW.json", "LOCAL-ARTIFACTS.frame"):
             (packet / name).touch()
+        self.baseline.update(review_sha256=sha256(b"").hexdigest(), frame_sha256=sha256(b"").hexdigest())
         content = b"[]"
         meta = dict(project_id="fifo_correct", record_key=daily.FIFO_SHA256,
                     stimulus_sha256=sha256(content).hexdigest(), stimulus_bytes=len(content))
@@ -286,6 +287,22 @@ class WorkbenchTest(unittest.TestCase):
             load.side_effect = None
             self.assertEqual(client.get(STATUS).json()["state"], "withdrawn")
             self.assertFalse(self.invoked)
+
+    def test_status_packet_byte_replacement_ends_the_review(self):
+        packet = self.root / "packet"
+        packet.mkdir()
+        self.baseline.update(review_sha256=sha256(b"review").hexdigest(), frame_sha256=sha256(b"frame").hexdigest())
+        (packet / "LOCAL-REVIEW.json").write_bytes(b"review")
+        frame = packet / "LOCAL-ARTIFACTS.frame"
+        frame.write_bytes(b"frame")
+        client = self.launch(packet_root=packet)
+        self.pair(client)
+        self.assertEqual(client.get("/api/runtime/catalog").status_code, 200)
+        frame.write_bytes(b"other")
+        self.assertEqual(client.get(self.program).status_code, 401)
+        frame.write_bytes(b"frame")
+        self.assertEqual(client.get(STATUS).json()["state"], "withdrawn")
+        self.assertFalse(self.invoked)
 
     def test_installation_refuses_changed_bytes_and_wrong_database(self):
         module = self.root / "src/veriforge/api/local_workbench.py"

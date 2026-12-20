@@ -160,15 +160,35 @@ def _identity(path):
     return [info.st_dev, info.st_ino]
 
 
-def _stage(directory):
-    bodies = freeze()
-    directory.mkdir(exist_ok=False)
+def _stage(directory, bodies):
     for name, raw in bodies.items():
         with (directory / name).open("xb") as f:
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
     fifo.load_fifo(directory, fifo.FIFO_SHA256)
+
+
+def _unfinished(ws, intent, outside):
+    """Abort only a known interrupted write. Preserve its bytes outside the reader."""
+    verify_profile(ws.root / "packet", False)
+    identity = intent["directory_id"]
+    require(_identity(outside) == identity, "Unknown staging directory. Preserve it for review.")
+    if identity is not None:
+        # Exclusive writes run in a fixed order. Only the final leaf may be short.
+        bodies = freeze()
+        names = {p.name for p in outside.iterdir()}
+        ordered = list(bodies)[:len(names)]
+        require(names == set(ordered), "Unexpected partial recording inventory. Preserve it for review.")
+        for name in ordered:
+            path = outside / name
+            size = path.lstat().st_size
+            raw = bodies[name]
+            require(size == len(raw) or (name == ordered[-1] and size < len(raw)),
+                    "Unexpected staged file length.")
+            fifo.read_leaf(path, digest(raw[:size]), size)
+        require(_identity(outside) == identity, "Staging directory changed during recovery.")
+    return _commit(ws, "enrollment aborted", ws.release, None, outside.name if identity else None)
 
 
 def _commit(ws, action, release, binding, archive=None):
@@ -204,8 +224,8 @@ def change(ws, home, action):
         require(not pin, "FIFO is already enrolled.")
         binding = registration(ws.state, release)
         verify_profile(packet, False)
-        _stage(outside)
-        identity = _identity(outside)
+        bodies = freeze()
+        identity = None
     else:
         require(pin and action in ("withdraw-fifo", "rollback-release"), "No FIFO recording to withdraw.")
         # A corrupted recording may only be quarantined outside the packet. The
@@ -217,14 +237,24 @@ def change(ws, home, action):
                 "Unexpected packet entries. Preserve the workspace for review.")
     intent = dict(action=action, workspace=ws.owner, data_id=ws.state["data_id"], token=token,
                   before=ws.state.get("fifo"), after=binding, original=ws.release, release=release,
-                  directory_id=identity)
+                  directory_id=identity, phase="staging" if action == "enroll-fifo" else "rename")
     (ws.control / "session.json").unlink(missing_ok=True)
     ws.persist(recording_change=intent, trusted=False, access_expires=None, generation=None)
+    if action == "enroll-fifo":
+        # Reserve the exact name before mkdir and bind its birth before writing.
+        # A crash between these two steps never licenses adoption by name.
+        outside.mkdir(exist_ok=False)
+        identity = _identity(outside)
+        require(identity, "Missing new staging directory.")
+        intent = dict(intent, directory_id=identity)
+        ws.persist(recording_change=intent)
+        _stage(outside, bodies)
+        ws.persist(recording_change=dict(intent, phase="rename"))
     return resume(ws, home)
 
 
 def resume(ws, home):
-    """Complete only the registered rename, including a lost acknowledgment."""
+    """Preserve unfinished staging or complete the registered rename after interruption."""
     _stopped(ws)
     state = ws.state
     intent = state["recording_change"]
@@ -243,6 +273,10 @@ def resume(ws, home):
     packet = ws.root / "packet"
     verify_packet(packet)
     outside = ws.root / (".fifo-" + token)
+    phase = intent.get("phase", "rename")  # Earlier intents were only recorded after staging.
+    if adding and phase == "staging":
+        return _unfinished(ws, intent, outside)
+    require(phase == "rename", "Unexpected recording change phase.")
     source, target = (outside, packet / "fifo") if adding else (packet / "fifo", outside)
     identity = intent["directory_id"]
     if identity is None:

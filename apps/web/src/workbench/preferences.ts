@@ -96,12 +96,12 @@ export class PreferenceWriter {
   private writing = false
   private stopped = false
   constructor(private workspace: Workspace, private signal: AbortSignal, private revision: number,
-    private notify: (saved: boolean) => void, private fail: (cause: unknown) => void) {}
+    private notify: (saved: boolean, state: Preferences) => void, private fail: (cause: unknown) => void) {}
 
   save(state: Preferences) {
     if (this.stopped || this.signal.aborted) return
     this.pending = state
-    this.notify(false)
+    this.notify(false, state)
     if (!this.writing) void this.flush()
   }
 
@@ -119,8 +119,8 @@ export class PreferenceWriter {
         const ack = readSaved(result, catalog)
         requireValid(ack.revision === this.revision + 1 && canonical(state) === canonical(ack.state))
         this.revision = ack.revision
+        if (!this.pending) this.notify(true, state)
       }
-      if (!this.signal.aborted) this.notify(true)
     } catch (error) {
       this.stopped = true
       this.pending = undefined

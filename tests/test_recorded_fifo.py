@@ -53,8 +53,9 @@ class RecordingTests(unittest.TestCase):
 
     @unittest.skipUnless(recordings.SOURCE.is_dir(), "Private accepted FIFO evidence is not distributed")
     def test_reviewed_original_and_every_enrolled_leaf(self):
-        recordings._stage(self.home / "fifo")
         folder = self.home / "fifo"
+        folder.mkdir()
+        recordings._stage(folder, recordings.freeze())
         recording = fifo.load_fifo(folder, fifo.FIFO_SHA256)
         self.assertEqual(recording.stimulus, (recordings.SOURCE / "N4-BROWSER-STIMULUS.json").read_bytes())
         self.assertEqual([r["cycle"] for r in recording.trace["trace"]], list(range(18)))
@@ -146,6 +147,64 @@ class RecordingControllerTests(unittest.TestCase):
         with self.assertRaises(support.Hold):
             workspace.perform(ws, "recover")
         self.assertFalse((ws.root / "packet/fifo").exists())
+
+    def test_staging_failure_preserves_owned_partial_bytes_and_requires_approval(self):
+        ws = self.ws
+        workspace.perform(ws, "use-installed")
+        workspace.perform(ws, "approve")
+
+        def interrupted(directory, bodies):
+            saved = support.read(ws.record)
+            self.assertFalse(saved["trusted"])
+            intent = saved["recording_change"]
+            self.assertEqual(intent["phase"], "staging")
+            self.assertEqual(intent["directory_id"], recordings._identity(directory))
+            (directory / "sample").write_bytes(bodies["sample"][:2])
+            raise OSError("interrupted write")
+
+        with patch.object(recordings, "_stage", side_effect=interrupted), self.assertRaises(OSError):
+            workspace.perform(ws, "enroll-fifo")
+        ws = workspace.select(ws.root)
+        with self.assertRaises(support.Hold):
+            workspace.perform(ws, "approve")
+        staged = ws.root / (".fifo-" + ws.state["recording_change"]["token"])
+        (staged / "unrecognized").write_bytes(b"foreign")
+        with self.assertRaises(support.Hold):
+            workspace.perform(ws, "recover")
+        self.assertEqual((staged / "unrecognized").read_bytes(), b"foreign")
+        (staged / "unrecognized").rename(ws.root / "preserved")
+        result = workspace.perform(ws, "recover")
+        self.assertEqual(result["action"], "enrollment aborted")
+        self.assertFalse(ws.state["trusted"])
+        self.assertEqual((ws.root / ws.state["last_fifo_archive"] / "sample").read_bytes(), b"in")
+        self.assertFalse((ws.root / "packet/fifo").exists())
+        workspace.perform(ws, "enroll-fifo")
+        self.assertEqual(recordings.enrolled(ws.state), fifo.FIFO_SHA256)
+
+    def test_staging_intent_precedes_mkdir_and_refuses_unclaimed_residue(self):
+        ws = self.ws
+        workspace.perform(ws, "use-installed")
+        mkdir = Path.mkdir
+
+        def interrupted(directory, *args, **kwargs):
+            if directory.name.startswith(".fifo-"):
+                intent = support.read(ws.record)["recording_change"]
+                self.assertEqual(directory.name, ".fifo-" + intent["token"])
+                self.assertEqual(intent["phase"], "staging")
+                self.assertIsNone(intent["directory_id"])
+                raise OSError("interrupted before mkdir")
+            return mkdir(directory, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", interrupted), self.assertRaises(OSError):
+            workspace.perform(ws, "enroll-fifo")
+        ws = workspace.select(ws.root)
+        unclaimed = ws.root / (".fifo-" + ws.state["recording_change"]["token"])
+        unclaimed.mkdir()
+        with self.assertRaises(support.Hold):
+            workspace.perform(ws, "recover")
+        unclaimed.rename(ws.root / "unclaimed")
+        self.assertEqual(workspace.perform(ws, "recover")["action"], "enrollment aborted")
+        self.assertFalse(ws.state["trusted"])
 
     def test_backup_formats_and_independent_registration(self):
         ws = self.ws
