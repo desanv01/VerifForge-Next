@@ -76,7 +76,9 @@ def validate(state, *, status, fifo, rows):
     _check(fifo or not any(r.kind == "fifo" for r in prefs.recent))
     for f in (prefs.filter, *prefs.saved):
         _check(len(f.cases) == len(set(f.cases)))
-    _check(len({f.model_dump_json() for f in prefs.saved}) == len(prefs.saved))
+    # Case checkboxes can be toggled in any order. Treat equal sets as one filter.
+    _check(len({(f.source, tuple(sorted(f.cases)), f.result, f.type, f.sort)
+                for f in prefs.saved}) == len(prefs.saved))
     for tab in prefs.tabs:
         if tab.kind == "compare":
             _check(tab.right != tab.case_id and (tab.right != "fifo" or fifo))
@@ -146,17 +148,13 @@ class ViewStore:
         _check(revision < 2**53-1)
         raw = self._encode(self._state(payload["state"]), revision)
         _check(len(raw) <= MAX_BYTES)
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
-            temp = Path(stream.name)
-            try:
+        stream = tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False)
+        temp = Path(stream.name)
+        try:
+            with stream:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
-            except BaseException:
-                stream.close()
-                temp.unlink(missing_ok=True)
-                raise
-        try:
             os.replace(temp, self.path)
         finally:
             temp.unlink(missing_ok=True)
