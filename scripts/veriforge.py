@@ -15,7 +15,7 @@ from daily.workspace import DEFAULT, finish_setup, perform, register, remember_w
 
 ACTIONS = ("install", "create", "open", "status", "reconnect", "restart-api", "restart-db",
            "stop", "recover", "verify", "withdraw", "approve", "backup", "restore", "retire-clone", "logs",
-           "use-installed")
+           "use-installed", "rollback-release", "enroll-fifo", "withdraw-fifo")
 DEFAULT_PACKET = ROOT / ".coordination/group-02/install/evidence"
 
 
@@ -61,7 +61,7 @@ def run(args):
             return result
         except Exception:
             audit(ws, action, "held", start)
-            if ws.state.get("snapshot") and action in ("restore", "recover"):
+            if ws.state.get("snapshot") and action in ("restore", "recover") and ws.state["phase"] != "ready":
                 ws.persist(clone_check="unverified")
                 if "data" in ws.state["volumes"]:
                     ws.stop()
@@ -88,6 +88,7 @@ def display(args):
             print(f'{result["workspace"]}   |   {result["state"]}   |   {result.get("access", result["phase"])}')
             print(f'PostgreSQL    {result["database"]}     Workbench    {result["reader"]}')
             print(f'Free space    {result["free_gib"]} GiB on the workspace drive')
+            print("FIFO recording", "enrolled" if result["fifo_sha256"] else "not enrolled")
             for name, value in result["optional"].items():
                 print(f'{name:14}{value}')
             print("Recorded access requires no optional tools. DeepSeek Flash is disabled.")
@@ -168,8 +169,11 @@ def main():
     args = parser.parse_args()
     if sys.version_info < (3, 12) or os.name != "nt":
         parser.error("Use Windows with Python 3.12 or newer.")
-    if args.action in {"create", "restore", "retire-clone", "approve", "use-installed"} and not args.workspace:
+    if args.action in {"create", "restore", "retire-clone", "approve", "use-installed", "rollback-release",
+                       "enroll-fifo", "withdraw-fifo"} and not args.workspace:
         parser.error("Specify the exact target with --workspace.")
+    if args.packet and args.action != "create" or args.snapshot and args.action != "restore":
+        parser.error("--packet is only for create and --snapshot is only for restore.")
     if not args.workspace:
         args.workspace = DEFAULT
         try:

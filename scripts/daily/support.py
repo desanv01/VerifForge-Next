@@ -35,9 +35,14 @@ def digest(raw):
 
 
 def read(path):
-    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 1_048_576,
+    require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+            and path.stat().st_size <= 1_048_576,
             f"Missing or invalid {path.name}. Check the selected workspace and installation.")
-    return json.loads(path.read_bytes())
+    def unique(items):
+        result = dict(items)
+        require(len(result) == len(items), "Duplicate keys in workspace data.")
+        return result
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
 def save(path, obj):
@@ -149,7 +154,8 @@ def image_id(tag):
 def verify_packet(folder):
     for name, wanted in PACKET.items():
         path = folder / name
-        require(path.is_file() and not path.is_symlink() and path.stat().st_size < 1_048_576
+        require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                and path.stat().st_size < 1_048_576
                 and digest(path.read_bytes()) == wanted, "Review required. Missing or changed " + name)
 
 
@@ -162,7 +168,7 @@ def files(folder):
         if p.is_dir():
             result.update({p.name + "/" + k: v for k, v in files(p).items()})
         else:
-            require(p.is_file(), "Unsupported workspace file.")
+            require(p.is_file() and p.stat().st_nlink == 1, "Unsupported workspace file.")
             with p.open("rb") as f:
                 result[p.name] = hashlib.file_digest(f, "sha256").hexdigest()
     return result

@@ -1,20 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent, MouseEvent } from 'react'
-import { WorkbenchShell } from './WorkbenchShell'
-import { caseLabels, StatusEvidence } from './LocalStatusInvestigation'
-import { InvestigationError, artifactHref } from './engineeringInvestigationApi'
-import { readArtifactBytes } from './RecordedArtifactPreview'
-import {
-  checkRuntime, openRecorded, ReaderChanged, ReviewRequired, sameReview, saveCase, WorkspaceChanged,
-} from './recordedRuntime'
-import type { CaseId, RecordedData, Runtime } from './recordedRuntime'
+import type { FormEvent } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { InvestigationError } from './engineeringInvestigationApi'
+import { checkRuntime, ReaderChanged, ReviewRequired, sameReview, WorkspaceChanged } from './recordedRuntime'
+import type { Runtime } from './recordedRuntime'
+import { catalogFor, loadWorkspace } from './workbench/preferences'
+import { Desk } from './workbench/Desk'
+import { Mark } from './workbench/icons'
 import './recordedWorkbench.css'
 
-type Session = {
-  runtime: Runtime
+type Session = Awaited<ReturnType<typeof loadWorkspace>> & {
   controller: AbortController
-  data?: RecordedData
+  client: QueryClient
 }
+
 type Screen =
   | { kind: 'checking' }
   | { kind: 'pair'; runtime: Runtime; error?: string }
@@ -77,120 +76,6 @@ function Pairing({ runtime, error, pair }: { runtime: Runtime; error?: string; p
   </section>
 }
 
-const tools = [
-  ['simulation', 'Simulation'], ['queue', 'Job queue'], ['repair', 'Repair'], ['export', 'ZIP export'],
-  ['planner', 'Planner'], ['deepseek_flash', 'DeepSeek Flash'], ['vivado', 'Vivado'], ['kicad', 'KiCad'],
-] as const
-
-function RuntimeSummary({ runtime, refresh, verifying }: { runtime: Runtime; refresh: () => void; verifying: boolean }) {
-  return <section className="reader-summary" aria-labelledby="reader-heading">
-    <div className="reader-actions">
-      <div>
-        <h1 id="reader-heading">{runtime.display_name}</h1>
-        <p className="reader-state" role="status">{verifying ? 'Verifying reader access…' : 'Ready for recorded investigations'}</p>
-      </div>
-      <button onClick={refresh} disabled={verifying}>Refresh recorded evidence</button>
-    </div>
-    <dl className="reader-facts">
-      <div><dt>PostgreSQL</dt><dd>Connected</dd></div>
-      <div><dt>Reviewed evidence</dt><dd>{runtime.evidence ? `${runtime.evidence.artifact_count} artifacts` : 'Empty workspace'}</dd></div>
-      <div><dt>Last checked</dt><dd>{checkedAt(runtime.checked_at)}</dd></div>
-    </dl>
-    <details>
-      <summary>Reader details and optional tools</summary>
-      <dl className="reader-tools">
-        {tools.map(([key, label]) => {
-          const state = runtime.capabilities?.[key]
-          return <div key={key}><dt>{label}</dt><dd>{state === 'disabled' ? 'Disabled' : state === 'not_checked' ? 'Not checked' : 'Unknown'}</dd></div>
-        })}
-      </dl>
-      <p>Recorded evidence opens without running tools or contacting a model. Use a separate execution profile to run experiments.</p>
-      <dl className="reader-identity">
-        <div><dt>Workspace ID</dt><dd><code>{runtime.workspace_id}</code></dd></div>
-        <div><dt>Installed release</dt><dd><code>{runtime.release_id}</code></dd></div>
-        <div><dt>Reader generation</dt><dd><code>{runtime.generation}</code></dd></div>
-        <div><dt>Access expires</dt><dd>{checkedAt(runtime.expires_at)}</dd></div>
-      </dl>
-      <p>Change workspaces or stop the reader from the Windows controller.</p>
-    </details>
-  </section>
-}
-
-function Evidence({ session, data, fail }: { session: Session; data: RecordedData; fail: (message: string) => void }) {
-  const { runtime, controller: { signal } } = session
-  const { project, detail, artifacts, projection, selection } = data
-  const [label, setLabel] = useState<CaseId | null>(selection === 'unavailable' ? null : selection)
-  const [busy, setBusy] = useState<'save' | 'download' | null>(null)
-  const [notice, setNotice] = useState('')
-  const select = async (next: CaseId) => {
-    if (busy || signal.aborted) return
-    setBusy('save')
-    setNotice('Saving the selected case…')
-    try {
-      await saveCase(runtime, next, signal)
-      if (signal.aborted) return
-      setLabel(next)
-      setNotice('Selection saved in this workspace.')
-      setBusy(null)
-      if (!label) requestAnimationFrame(() => {
-        if (!signal.aborted) document.getElementById('daily-case')?.focus()
-      })
-    } catch {
-      if (!signal.aborted) fail('The selected case could not be saved. Reconnect to check the last saved selection.')
-    }
-  }
-  async function download(event: MouseEvent<HTMLElement>) {
-    const anchor = (event.target as Element).closest<HTMLAnchorElement>('a[download]')
-    if (!anchor) return
-    event.preventDefault()
-    if (busy || signal.aborted) return
-    setBusy('download')
-    setNotice('Checking the download…')
-    try {
-      const row = artifacts.find(item => artifactHref(detail, item) === anchor.getAttribute('href'))
-      if (!row || runtime.expires_at * 1000 <= Date.now()) throw new Error()
-      const bytes = await readArtifactBytes(detail, row, signal, true)
-      if (signal.aborted) return
-      const file = document.createElement('a')
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }))
-      file.download = `${row.sha256}.bin`
-      file.href = url
-      file.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      setNotice(`${row.size} bytes verified. Check your browser’s downloads.`)
-      setBusy(null)
-    } catch {
-      if (!signal.aborted) fail('Download incomplete. Reconnect and choose the file again.')
-    }
-  }
-  return <section id="recorded-evidence" className="panel local-status reader-evidence" aria-labelledby="daily-title"
-    onClick={event => void download(event)}>
-    <div className="reader-actions">
-      <div>
-        <span className="eyebrow">RECORDED INVESTIGATION</span>
-        <h2 id="daily-title">{project}</h2>
-        <p>Version {detail.ordinal} · {label ? caseLabels[label] : 'Saved replay of restored header'}</p>
-      </div>
-      {label ? <button onClick={() => document.getElementById('daily-case')?.focus()}>Resume investigation</button>
-        : <button className="primary" disabled={!!busy} onClick={() => void select('candidate-replay')}>Open restored STATUS replay</button>}
-    </div>
-    {selection === 'unavailable' && !label && <p className="notice" role="alert">The last selection does not match this reviewed investigation. Open the verified replay to replace it.</p>}
-    <details>
-      <summary>Project and version identity</summary>
-      <dl className="reader-identity">
-        <div><dt>Project</dt><dd><code>{detail.projectId}</code></dd></div>
-        <div><dt>Investigation</dt><dd><code>{detail.investigationId}</code></dd></div>
-        <div><dt>Version</dt><dd><code>{detail.id}</code></dd></div>
-        <div><dt>Version SHA-256</dt><dd><code>{detail.contentHash}</code></dd></div>
-      </dl>
-    </details>
-    <div role="status" className="reader-notice">{notice}</div>
-    {label && <StatusEvidence uid="daily" detail={detail} artifacts={artifacts} projection={projection}
-      label={label} setLabel={next => void select(next)} saving={!!busy}
-      onPreviewFailure={() => fail('The preview could not be verified. Reconnect to review the original evidence.')} />}
-  </section>
-}
-
 export function RecordedWorkbench() {
   const [screen, setScreen] = useState<Screen>({ kind: 'checking' })
   const [last, setLast] = useState<number>()
@@ -216,18 +101,20 @@ export function RecordedWorkbench() {
         runtime = await checkRuntime(signal, code)
       } catch (cause) {
         if (!code || !(cause instanceof InvestigationError) || ![400, 401, 403, 429].includes(cause.status)) throw cause
-        error = 'Code not accepted. Check the current code in the Windows controller.'
+        error = 'Pairing declined. Check the current code in the controller.'
         runtime = await checkRuntime(signal)
       }
       if (signal.aborted) return
       if (runtime.state === 'unpaired') return replace({ kind: 'pair', runtime, error })
       if (runtime.state !== 'ready') return replace({ kind: 'blocked',
         title: runtime.state === 'locked' ? 'Pairing locked' : 'Review required', message: recovery[runtime.state] })
-      const data = runtime.evidence ? await openRecorded(runtime.evidence, signal) : undefined
+      const records = await loadWorkspace(runtime, signal)
       if (signal.aborted) return
       if (runtime.expires_at * 1000 <= Date.now()) throw new ReviewRequired()
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
+      signal.addEventListener('abort', () => client.clear(), { once: true })
       setLast(runtime.checked_at)
-      setScreen({ kind: 'connected', session: { runtime, controller, data } })
+      setScreen({ kind: 'connected', session: { ...records, controller, client } })
     } catch (cause) {
       if (!signal.aborted) replace(blocked(cause))
     }
@@ -235,40 +122,49 @@ export function RecordedWorkbench() {
 
   useEffect(() => {
     void connect()
-    const offline = () => replace(blocked(null))
+    const retire = () => replace({ kind: 'checking' })
     const restore = (event: PageTransitionEvent) => { if (event.persisted) void connect() }
-    window.addEventListener('offline', offline)
-    window.addEventListener('pagehide', offline)
+    function visibility() {
+      if (document.hidden) retire()
+      else void connect()
+    }
+    window.addEventListener('pagehide', retire)
     window.addEventListener('pageshow', restore)
+    document.addEventListener('visibilitychange', visibility)
     return () => {
       current.current?.abort()
-      window.removeEventListener('offline', offline)
-      window.removeEventListener('pagehide', offline)
+      window.removeEventListener('pagehide', retire)
       window.removeEventListener('pageshow', restore)
+      document.removeEventListener('visibilitychange', visibility)
     }
   }, [])
 
   const session = screen.kind === 'connected' ? screen.session : undefined
   useEffect(() => {
     if (!session) return
-    const { runtime, controller: { signal } } = session
-    let pending = false
-    async function verify() {
-      if (signal.aborted || pending) return
-      pending = true
+    const { workspace: { runtime, catalog }, controller: { signal } } = session
+    let pending: AbortController | undefined
+    async function verify(guard = false) {
+      if (signal.aborted || (pending && !guard)) return
+      pending?.abort()
+      pending = new AbortController()
+      const check = AbortSignal.any([signal, pending.signal])
       const focused = document.activeElement
-      setVerifying(true)
+      if (guard) setVerifying(true)
       try {
-        const next = await checkRuntime(signal)
-        if (signal.aborted) return
+        const next = await checkRuntime(check)
+        if (check.aborted) return
         if (next.state === 'unpaired') return replace({ kind: 'pair', runtime: next })
         if (!sameReview(runtime, next)) throw new ReviewRequired()
+        const currentCatalog = await catalogFor(next, check)
+        if (check.aborted) return
+        if (currentCatalog.catalog_sha256 !== catalog.catalog_sha256) throw new ReviewRequired()
         setLast(next.checked_at)
       } catch (cause) {
-        if (!signal.aborted) replace(blocked(cause))
+        if (!check.aborted) replace(blocked(cause))
       } finally {
-        pending = false
-        if (!signal.aborted) {
+        if (!check.aborted) pending = undefined
+        if (!check.aborted && guard) {
           setVerifying(false)
           if (focused instanceof HTMLElement) requestAnimationFrame(() => {
             if (!signal.aborted && document.activeElement === document.body && focused.isConnected) focused.focus({ preventScroll: true })
@@ -279,22 +175,38 @@ export function RecordedWorkbench() {
     const expiry = window.setTimeout(() => {
       if (!signal.aborted) replace(blocked(new ReviewRequired()))
     }, Math.max(0, runtime.expires_at * 1000 - Date.now()))
-    const poll = window.setInterval(verify, 10000)
-    window.addEventListener('focus', verify)
+    const poll = window.setInterval(() => void verify(), 10000)
+    const onReturn = () => void verify(true)
+    window.addEventListener('focus', onReturn)
+    window.addEventListener('offline', onReturn)
     return () => {
+      pending?.abort()
       clearInterval(poll)
       clearTimeout(expiry)
-      window.removeEventListener('focus', verify)
+      window.removeEventListener('focus', onReturn)
+      window.removeEventListener('offline', onReturn)
     }
   }, [session])
 
   useEffect(() => {
     if (screen.kind === 'pair') document.getElementById('pair-code')?.focus()
-    else if (screen.kind !== 'checking') document.getElementById('main')?.focus()
+    else if (screen.kind === 'blocked') document.getElementById('main')?.focus()
   }, [screen])
 
-  return <WorkbenchShell project={session?.runtime.display_name ?? 'VerifForge Next'} recorded={{ evidence: !!session?.data }}>
-    <div className="reader">
+  if (session) {
+    const { workspace, controller: { signal }, client, saved } = session
+    return <QueryClientProvider client={client}>
+      <Desk workspace={workspace} signal={signal} saved={saved} checking={verifying}
+        checkedAt={last ?? workspace.runtime.checked_at} refresh={() => void connect()}
+        fail={(message, title = 'Reconnect required') => {
+          if (!signal.aborted) replace({ kind: 'blocked', title, message })
+        }} />
+    </QueryClientProvider>
+  }
+
+  return <div className="vf-workbench vf-entry">
+    <div className="vf-brand"><Mark />VerifForge</div>
+    <main id="main" tabIndex={-1}>
       {screen.kind === 'checking' && <p role="status">Checking workspace and recorded access…</p>}
       {screen.kind === 'pair' && <Pairing runtime={screen.runtime} error={screen.error} pair={code => void connect(code)} />}
       {screen.kind === 'blocked' && <section className="reader-pair">
@@ -304,14 +216,6 @@ export function RecordedWorkbench() {
         {screen.action === 'reload' ? <button className="primary" onClick={() => window.location.reload()}>Reload Workbench</button>
           : screen.action !== 'controller' && <button className="primary" onClick={() => void connect()}>Reconnect</button>}
       </section>}
-      {session && <>
-        <RuntimeSummary runtime={{ ...session.runtime, checked_at: last ?? session.runtime.checked_at }} refresh={() => void connect()} verifying={verifying} />
-        {session.data && <div inert={verifying} aria-busy={verifying}
-          onClickCapture={event => { if (verifying) { event.preventDefault(); event.stopPropagation() } }}>
-          <Evidence session={session} data={session.data}
-            fail={message => { if (!session.controller.signal.aborted) replace({ kind: 'blocked', title: 'Reconnect required', message }) }} />
-        </div>}
-      </>}
-    </div>
-  </WorkbenchShell>
+    </main>
+  </div>
 }

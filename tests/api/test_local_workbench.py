@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 
 from veriforge.api import local_workbench as daily
+from veriforge.core.recorded_fifo import FifoRecording
 
 
 ORIGIN = "http://127.0.0.1:18123"
@@ -40,11 +41,11 @@ class WorkbenchTest(unittest.TestCase):
         self.invoked = []
         self.client = self.launch()
 
-    def launch(self):
+    def launch(self, **options):
         (self.control / "session.json").write_text(json.dumps(self.session))
         (self.control / "baseline.json").write_text(json.dumps(self.baseline))
         profile = daily._RecordedProfile(self.control, self.prefs, "build", {"/index.html": (PAGE, "text/html")},
-                                         lambda baseline: self.available and baseline == self.baseline)
+                                         lambda baseline: self.available and baseline == self.baseline, **options)
         app = FastAPI()
         app.middleware("http")(profile.dispatch)
 
@@ -216,6 +217,92 @@ class WorkbenchTest(unittest.TestCase):
             self.assertFalse(startup.store.local_status_review_available())
             with TestClient(app, base_url=ORIGIN) as fresh:
                 self.assertEqual(fresh.get(STATUS).json()["state"], "unpaired")
+
+    def test_workbench_is_bound_to_workspace_review_and_exact_case(self):
+        rows = {"replay": ("candidate-replay", 248)}
+        client = self.launch(rows=rows)
+        url = "/api/runtime/workbench"
+        self.assertEqual(client.get("/api/runtime/catalog").status_code, 401)
+        headers = {"Origin": ORIGIN, "X-CSRF-Token": self.pair(client)}
+        catalog = client.get("/api/runtime/catalog").json()
+        self.assertIsNone(catalog["fifo"])
+        self.assertEqual(catalog["status"]["version_id"], "v")
+        view = client.get(url).json()
+        self.assertEqual(view["catalog_sha256"], catalog["catalog_sha256"])
+        self.assertIsNone(view["state"])
+        tab = dict(kind="status", case_id="candidate-replay", right="candidate", panel="evidence",
+                   side="left", swapped=False, cycle=0, transfer=5, row="replay", offset=32, scroll=0)
+        state = dict(active="status", tabs=[tab], expanded=True, rail=220, inspector=320, theme="dark",
+                     recent=[dict(kind="status", at=123)], saved=[],
+                     filter=dict(source="all", cases=[], result="all", type="all", sort="name"))
+        view["state"] = state
+        self.assertEqual(client.put(url, json=view, headers={"Origin": ORIGIN}).status_code, 403)
+        for bad in ({"workspace_id": "source"}, {"catalog_sha256": "a" * 64}, {"generation": "old"},
+                    {"revision": False}, {"state": state | {"raw": "text"}},
+                    {"state": state | {"tabs": [tab | {"offset": 248}]}},
+                    {"state": state | {"tabs": [tab | {"case_id": "candidate"}]}},
+                    {"state": state | {"tabs": [tab | {"right": "fifo", "kind": "compare"}]}}):
+            self.assertEqual(client.put(url, json=view | bad, headers=headers).status_code, 409)
+        saved = client.put(url, json=view, headers=headers).json()
+        self.assertEqual(saved, view | {"revision": 1})
+        self.assertEqual(client.put(url, json=view, headers=headers).status_code, 409)
+        self.assertEqual(client.put(SELECTION, json=self.selection, headers=headers).status_code, 409)
+        self.session["generation"] = "two"
+        restarted = self.launch(rows=rows)
+        self.pair(restarted)
+        self.assertEqual(restarted.get(url).json(), saved | {"generation": "two"})
+        self.session["workspace_id"] = "different-clone"
+        other = self.launch(rows=rows)
+        self.pair(other)
+        self.assertTrue(other.get(url).json()["stale"])
+        self.assertIsNone(other.get(url).json()["state"])
+        self.assertFalse(self.invoked)
+
+    def test_fifo_is_exact_and_damaged_input_revokes_access(self):
+        url = f"/api/recorded/fifo/{daily.FIFO_SHA256}"
+        self.pair()
+        self.assertEqual(self.client.get(url + "/trace").status_code, 404)
+        self.session["fifo_sha256"] = daily.FIFO_SHA256
+        packet = self.root / "packet"
+        (packet / "fifo").mkdir(parents=True)
+        for name in ("LOCAL-REVIEW.json", "LOCAL-ARTIFACTS.frame"):
+            (packet / name).touch()
+        self.baseline.update(review_sha256=sha256(b"").hexdigest(), frame_sha256=sha256(b"").hexdigest())
+        content = b"[]"
+        meta = dict(project_id="fifo_correct", record_key=daily.FIFO_SHA256,
+                    stimulus_sha256=sha256(content).hexdigest(), stimulus_bytes=len(content))
+        simulated = FifoRecording({**meta, "trace": []}, content)
+        with patch.object(daily, "load_fifo", return_value=simulated) as load:
+            client = self.launch(packet_root=packet)
+            self.assertEqual(client.get(url + "/trace").status_code, 401)
+            self.pair(client)
+            self.assertEqual(client.get("/api/runtime/catalog").json()["fifo"], meta)
+            self.assertEqual(client.get(url + "/trace").json(), simulated.trace)
+            self.assertEqual(client.get(url + "/trace?path=elsewhere").status_code, 404)
+            download = client.get(url + "/stimulus")
+            self.assertEqual(download.content, content)
+            self.assertEqual(download.headers["X-Content-SHA256"], meta["stimulus_sha256"])
+            load.side_effect = ValueError
+            self.assertEqual(client.get(url + "/stimulus").status_code, 401)
+            load.side_effect = None
+            self.assertEqual(client.get(STATUS).json()["state"], "withdrawn")
+            self.assertFalse(self.invoked)
+
+    def test_status_packet_byte_replacement_ends_the_review(self):
+        packet = self.root / "packet"
+        packet.mkdir()
+        self.baseline.update(review_sha256=sha256(b"review").hexdigest(), frame_sha256=sha256(b"frame").hexdigest())
+        (packet / "LOCAL-REVIEW.json").write_bytes(b"review")
+        frame = packet / "LOCAL-ARTIFACTS.frame"
+        frame.write_bytes(b"frame")
+        client = self.launch(packet_root=packet)
+        self.pair(client)
+        self.assertEqual(client.get("/api/runtime/catalog").status_code, 200)
+        frame.write_bytes(b"other")
+        self.assertEqual(client.get(self.program).status_code, 401)
+        frame.write_bytes(b"frame")
+        self.assertEqual(client.get(STATUS).json()["state"], "withdrawn")
+        self.assertFalse(self.invoked)
 
     def test_installation_refuses_changed_bytes_and_wrong_database(self):
         module = self.root / "src/veriforge/api/local_workbench.py"

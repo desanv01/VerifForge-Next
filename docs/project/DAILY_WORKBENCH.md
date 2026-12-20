@@ -31,7 +31,16 @@ For a reviewed import, use the following **instead of the empty Create**. Supply
 
 Open the menu and press Enter. The launcher remembers the last ordinary workspace. Selecting a verification clone preserves the ordinary default. Open checks the installed reader, owned database and role before starting a new session. If the existing instance matches, Open reuses it. It never seeds or migrates a database.
 
-Select **Open restored STATUS replay** on the first visit. On subsequent visits the reader validates the saved project, investigation, version, content hash and case. Inspect the transfer table and **Exact case evidence**. Choose **Download firmware binary**. The restored replay has its own artifact row. Its 248 bytes are identical to its corrected parent.
+From **Home**, open the saved firmware replay or choose **STATUS**. The reader validates the saved project, investigation, version, content hash and case. Open **Evidence**, choose the restored replay and select `firmware.bin`. The restored replay has its own artifact row. Its 248 bytes are identical to its corrected parent. Selecting either row downloads that exact attachment.
+
+### Follow an investigation
+
+- Open **Compare** to line up the original and restored cases by operation. The original write at cycle 95 reached DATA. The restored write at cycle 90 reached STATUS. Follow the probe to see the original zero and the restored value. Extra operations on the corrected side have no original counterpart.
+- Press **Ctrl K** to search records, cycles, register addresses and filenames. Use the arrow keys and Enter to open a result. For example, search for `0x40000008`. The intended DATA operations and the misdirected write use the same address. Save a structured filter to use it again.
+- Open **FIFO** when enrolled. Select cycles 8, 14 and 17 to see a simultaneous request at full capacity, reset and the last read. The line plot represents discrete observations. The stimulus download is the original JSON. No simulation is submitted.
+- On narrow screens, use the menu, selection controls and inspector to examine one item at a time. On desktop, resize the explorer and inspector by dragging a divider or using arrow keys on a focused divider.
+
+Wait for **View saved** before closing the page. The local reader stores view settings, tabs, filters, cursors and comparison choices under the physical workspace. A fragment link locates a recorded selection. It never grants access. A replaced or withdrawn session needs fresh pairing. A changed catalog or invalid link requires a deliberate choice. A restored clone has its own settings, even when its recording IDs match the source. A first visit can reuse a validated legacy selection. The legacy file remains available for rollback.
 
 | Action | Effect |
 |---|---|
@@ -47,6 +56,27 @@ Select **Open restored STATUS replay** on the first visit. On subsequent visits 
 | recover | Reconcile an interrupted operation under the same lock. An ambiguous or missing data volume remains on hold. |
 
 These actions accept an explicit **--workspace** path. Use it when working in several windows. Use **--json** for machine-readable operation results without opening a browser. An interactive approval or clone retirement always needs an explicit target at the command line. The PowerShell wrapper in scripts/veriforge.ps1 exposes the same commands.
+
+## Add the optional historical FIFO recording
+
+The standard application can open an empty workspace or a STATUS-only workspace. The second recording is an optional private, previously checked 18-cycle FIFO run. A public checkout does not contain that data. The controller recognizes one preserved acceptance chain in its designated local evidence directory. It checks the original receipts, all declared artifact bodies, source, contract, checker, environment and stimulus before publishing the recording. It never executes any historical source.
+
+With a verified backup and the matching previous installation retained, use the following commands in PowerShell for the selected workspace. Rehearse on a restored clone first. The example assumes `$workspace` already names that target. Install from a clean revision first if the new reader is unavailable. Use `use-installed` only when adopting a different compatible release.
+
+~~~powershell
+.\VerifForge-Next.cmd stop --workspace $workspace
+.\VerifForge-Next.cmd use-installed --workspace $workspace
+.\VerifForge-Next.cmd enroll-fifo --workspace $workspace
+.\VerifForge-Next.cmd approve --workspace $workspace
+.\VerifForge-Next.cmd verify --workspace $workspace
+.\VerifForge-Next.cmd open --workspace $workspace
+~~~
+
+The controller stages files outside the reader mount and records the intended move before the folder becomes visible. The installed reader independently validates the enrolled manifest. A changed or missing enrolled file blocks access. Stop the workspace and use **recover** for a pending transition. Otherwise use **withdraw-fifo** on the stopped workspace to set aside the optional recording and keep the same reader. Use **rollback-release** on a stopped upgraded workspace to return to the compatible prior installation. Both actions require the explicit workspace path and fresh approval. Verify and reopen after review. Preserve the private archive and backups until recovery is established. Never add files to the packet by hand.
+
+During staging the controller records a unique destination before creating the directory and binds its identity before writing any evidence. Recovery preserves recognized partial data outside the served packet and requires renewed approval. If the controller cannot establish that identity, including an interruption immediately after directory creation, keep the workspace stopped and preserve both locations for inspection.
+
+Enrollment changes the catalog, never the original PostgreSQL STATUS investigation. The separate FIFO record has historical campaign and run identifiers. These do not authorize access to a live campaign. No upload, execution, repair, export or AI service is enabled by enrollment.
 
 ## Access and storage
 
@@ -85,4 +115,6 @@ After verifying that a test clone is disposable, **retire-clone --workspace** wi
 | Evidence, migration or storage mismatch | Stop. Confirm the engine, registered location and last verified snapshot. Avoid initialization, pruning or manual migrations. |
 | Interrupted setup | Use Recover for the exact target. A completed admission is verified without a second import. Retain uncertain operations for investigation. |
 
-The scoped evidence covers the successor STATUS cohort. Historical database capture, running job recovery, physical Windows reboot acceptance, installer delivery and public hosting are separate work.
+Backups of enrolled workspaces use the v2 manifest and include the approved FIFO inventory. A restore checks the registered snapshot, its original installation and the current engine and policy. It creates a fresh registration for the clone. Keep the installed images and their local installation records for v1 and v2 restores. The backup excludes view preferences and live session credentials.
+
+Historical database capture, new FIFO execution and replay, running job recovery, physical Windows reboot acceptance, installer delivery and public hosting are separate work.

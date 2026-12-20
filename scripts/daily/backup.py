@@ -1,4 +1,4 @@
-"""Local Group 03 snapshot and verification on a separately owned, fresh cluster."""
+"""Registered daily snapshots and verification on a separately owned, fresh cluster."""
 from datetime import datetime, timezone
 import json
 import os
@@ -7,7 +7,8 @@ import re
 import secrets
 import shutil
 
-from .support import HOME, PACKET, digest, docker, files, local_path, read, require, save, verify_packet
+from .recordings import enrolled, fifo, verify_profile
+from .support import HOME, digest, docker, files, local_path, read, require, save
 
 
 _CONNECTION = ("--no-password", "--host=/socket", "--port=5432", "--username=postgres",
@@ -99,14 +100,11 @@ def _census(ws):
     return census
 
 
-def _storage(root, empty):
+def _storage(root, empty, fifo_sha256=None):
     for folder in (root / "packet", root / "artifacts"):
         require(local_path(folder) == folder and folder.is_dir(), "Missing or linked backup storage.")
-    packet = files(root / "packet")
-    require(packet == ({} if empty else PACKET), "Unexpected backup packet.")
-    if not empty:
-        verify_packet(root / "packet")
-    return {"packet": packet, "artifacts": files(root / "artifacts")}
+    verify_profile(root / "packet", empty, fifo_sha256)
+    return {"packet": files(root / "packet"), "artifacts": files(root / "artifacts")}
 
 
 def _registry(path):
@@ -117,7 +115,8 @@ def _registry(path):
 
 def _verified_dump(path, manifest):
     dump = path / "database.dump"
-    require(local_path(dump) == dump and dump.is_file() and dump.stat().st_size == manifest["dump_bytes"],
+    require(local_path(dump) == dump and dump.is_file() and dump.stat().st_nlink == 1
+            and dump.stat().st_size == manifest["dump_bytes"],
             "Backup file missing or truncated.")
     raw = dump.read_bytes()
     require(raw.startswith(b"PGDMP") and digest(raw) == manifest["dump_sha256"], "Backup digest mismatch.")
@@ -131,16 +130,25 @@ def load_backup(path):
             and path.is_dir(), "Select a registered local backup.")
     pointer = read(_registry(path))
     header = path / "manifest.json"
-    require(local_path(header) == header and header.is_file() and header.stat().st_size <= 1_048_576,
+    require({p.name for p in path.iterdir()} == {"packet", "artifacts", "database.dump", "manifest.json"}
+            and local_path(header) == header and header.is_file() and header.stat().st_nlink == 1
+            and header.stat().st_size <= 1_048_576,
             "Invalid backup manifest.")
     raw = header.read_bytes()
     require(Path(pointer["path"]) == path and pointer["sha256"] == digest(raw),
             "Unregistered or modified backup.")
-    manifest = json.loads(raw)
-    require(manifest["format"] == "veriforge.daily.v1" and manifest["snapshot"] == path.name,
+    manifest = fifo.decode(raw)
+    pin = enrolled(manifest)
+    expected = {"format", "snapshot", "created_at", "dump_bytes", "dump_sha256", "packet", "artifacts",
+                "id", "data_id", "cluster", "oid", "release", "baseline", "empty", "census"}
+    if pin:
+        expected.add("fifo")
+    require(set(manifest) == expected and manifest["snapshot"] == path.name
+            and manifest["format"] == ("veriforge.daily.v2" if pin else "veriforge.daily.v1")
+            and pointer.get("fifo_sha256") == pin,
             "Unsupported backup format or identity.")
     _verified_dump(path, manifest)
-    require(_storage(path, manifest["empty"]) == {k: manifest[k] for k in ("packet", "artifacts")},
+    require(_storage(path, manifest["empty"], pin) == {k: manifest[k] for k in ("packet", "artifacts")},
             "Backup evidence changed.")
     return manifest
 
@@ -156,7 +164,8 @@ def backup(ws):
     server = ws.ensure_db()
     state = ws.state
     _reader(ws, state["baseline"])
-    storage = _storage(ws.root, state["empty"])
+    pin = enrolled(state)
+    storage = _storage(ws.root, state["empty"], pin)
     before = _census(ws)
     path = HOME / "Backups" / secrets.token_hex(16)
     require(local_path(path) == path and not _registry(path).exists(), "Unexpected backup location.")
@@ -171,17 +180,22 @@ def backup(ws):
         os.fsync(stream.fileno())
     for name in storage:
         shutil.copytree(ws.root / name, path / name, symlinks=True)
-    require(_storage(path, state["empty"]) == storage == _storage(ws.root, state["empty"])
+    require(_storage(path, state["empty"], pin) == storage == _storage(ws.root, state["empty"], pin)
             and ws.ensure_db() == server and _census(ws) == before, "Workspace changed during backup.")
     manifest = {key: state[key] for key in ("id", "data_id", "cluster", "oid", "release", "baseline", "empty")}
-    manifest.update(storage, format="veriforge.daily.v1", snapshot=path.name, census=before,
+    if pin:
+        manifest["fifo"] = state["fifo"]
+    manifest.update(storage, format="veriforge.daily.v2" if pin else "veriforge.daily.v1", snapshot=path.name, census=before,
                     created_at=datetime.now(timezone.utc).isoformat(), dump_bytes=len(raw), dump_sha256=digest(raw))
     _verified_dump(path, manifest)
     header = path / "manifest.json"
     save(header, manifest)
     encoded = header.read_bytes()
     require(json.loads(encoded) == manifest, "Backup manifest write failed.")
-    save(_registry(path), {"path": str(path), "sha256": digest(encoded)})
+    pointer = {"path": str(path), "sha256": digest(encoded)}
+    if pin:
+        pointer["fifo_sha256"] = pin
+    save(_registry(path), pointer)
     require(load_backup(path) == manifest, "Backup recheck failed.")
     return path
 
@@ -190,6 +204,7 @@ def _clone(ws, path, manifest):
     require(load_backup(path) == manifest, "Backup changed during verification.")
     require(ws.state["id"] != manifest["id"] and ws.state["cluster"] != manifest["cluster"]
             and ws.state["data_id"] == manifest["data_id"] and ws.state["empty"] == manifest["empty"]
+            and enrolled(ws.state) == enrolled(manifest)
             and ws.state["release"] == manifest["release"],
             "Restore requires a separate fresh workspace and matching installation.")
     return ws.ensure_db()
@@ -217,6 +232,6 @@ def verify_clone(ws, path, manifest):
     """Called after the controller independently recreates and seals the clone roles."""
     _clone(ws, path, manifest)
     ws.verify_install()
-    require(_storage(ws.root, manifest["empty"]) == {k: manifest[k] for k in ("packet", "artifacts")}
+    require(_storage(ws.root, manifest["empty"], enrolled(manifest)) == {k: manifest[k] for k in ("packet", "artifacts")}
             and _census(ws) == manifest["census"], "Restored files, table content or schema differ.")
     _reader(ws, manifest["baseline"])

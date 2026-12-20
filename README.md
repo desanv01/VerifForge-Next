@@ -18,7 +18,7 @@ A local engineering workbench for checking hardware and firmware behavior. Turn 
 
 ## Project status
 
-The [daily Windows Workbench](docs/project/DAILY_WORKBENCH.md) opens recorded investigations in a persistent local workspace. The restored firmware STATUS replay has its own version-bound 248-byte download. Execution remains a separate development workflow.
+The [daily Windows Workbench](docs/project/DAILY_WORKBENCH.md) opens recorded investigations in a persistent local workspace. Compare the original STATUS write with its correction, search for a register address and inspect the restored replay’s own 248-byte program. With the separately reviewed FIFO recording enrolled, inspect all 18 sampled cycles and download the original stimulus. A public checkout includes no private recordings. New execution remains a separate development workflow.
 
 | Area | Evidence and current boundary |
 | --- | --- |

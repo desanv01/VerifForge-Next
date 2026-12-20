@@ -7,8 +7,9 @@ import socket
 import time
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
-from .support import (HOME, PG, ROOT, POLICY, Hold, cli, digest, docker, files,
-                      image_id, local_path, read, require, save, verify_packet)
+from .support import (HOME, PG, ROOT, Hold, cli, digest, files,
+                      image_id, local_path, read, require, save)
+from .recordings import enrolled, verify_profile
 
 OWNER = "io.veriforge.workspace"
 OP = "io.veriforge.operation"
@@ -67,16 +68,19 @@ class Runtime:
         save(self.record, self.state)
 
     def verify_install(self):
-        require(image_id(PG) == self.release["pg"] and
-                image_id(self.release["tag"]) == self.release["image"],
+        require(not self.state.get("recording_change"), "Interrupted recording change. Use Recover.")
+        self.verify_base(self.release)
+        verify_profile(self.root / "packet", self.state["empty"], enrolled(self.state))
+
+    def verify_base(self, release):
+        require(image_id(PG) == release["pg"] and
+                image_id(release["tag"]) == release["image"],
                 "Installed image changed. Restore the approved release before opening.")
-        require(files(self.policy) == self.release["policy"] and
-                digest((ROOT / "compose.daily.yaml").read_bytes()) == self.release["compose"],
+        require(files(self.policy) == release["policy"] and
+                digest((ROOT / "compose.daily.yaml").read_bytes()) == release["compose"],
                 "Daily configuration changed. Review the installation.")
-        for path in (self.root / "packet", self.root / "prefs", self.control, self.policy):
+        for path in (self.root / "packet", self.root / "prefs", self.root / "artifacts", self.control, self.policy):
             require(local_path(path) == path and path.is_dir(), "Workspace directory missing.")
-        if not self.state["empty"]:
-            verify_packet(self.root / "packet")
         require(files(self.root / "artifacts") == self.state["files"], "External evidence changed or missing.")
 
     def vol(self, kind, create=False):
@@ -315,6 +319,8 @@ class Runtime:
         port = choose_port(self.state.get("port", 18000))
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
                        port=port, pairing_code=f"{secrets.randbelow(100000000):08d}", expires_at=int(time.time()) + 28740)
+        if pin := enrolled(self.state):
+            session["fifo_sha256"] = pin
         self.persist(port=port, generation=session["generation"], access_expires=session["expires_at"])
         save(self.control / "session.json", session)
         try:

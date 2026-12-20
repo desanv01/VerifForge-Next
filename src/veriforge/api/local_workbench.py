@@ -17,6 +17,8 @@ from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from . import local_status_startup as startup
+from .workbench_preferences import MAX_BYTES, ViewStore
+from veriforge.core.recorded_fifo import FIFO_SHA256, load_fifo
 
 _READER = "postgresql+psycopg://vf_reader@/veriforge?host=/socket"
 _CASE_IDS = ("bad", "candidate", "bad-replay", "candidate-replay")
@@ -107,11 +109,11 @@ def _failure(status, detail="Request unavailable"):
     return JSONResponse({"detail": detail}, status_code=status)
 
 
-async def _payload(request):
+async def _payload(request, limit=2048):
     _require(request.headers.get("content-type", "").split(";")[0].strip() == "application/json")
     data = bytearray()
     async for chunk in request.stream():
-        _require(len(data) + len(chunk) <= 2048)
+        _require(len(data) + len(chunk) <= limit)
         data.extend(chunk)
     return _object(data)
 
@@ -119,15 +121,16 @@ async def _payload(request):
 class _RecordedProfile:
     """One launch, one active browser credential. All state transitions run on one event loop."""
 
-    def __init__(self, control, prefs, release, web, probe):
+    def __init__(self, control, prefs, release, web, probe, *, packet_root=None, rows=None):
         self.control, self.prefs, self.probe = control, prefs, probe
         self.raw = _read(control / "session.json", 4096)
         self.session = s = _object(self.raw)
         self.manifest = _read(control / "baseline.json", 65536)
         self.baseline = _object(self.manifest)
         self.empty = self.baseline.get("empty") is True
-        _require(set(s) == {"workspace_id", "display_name", "generation", "pairing_code",
-                            "port", "expires_at"})
+        expected = {"workspace_id", "display_name", "generation", "pairing_code", "port", "expires_at"}
+        _require(set(s) == expected or (set(s) == expected | {"fifo_sha256"}
+                 and not self.empty and packet_root and s["fifo_sha256"] == FIFO_SHA256))
         for key in ("workspace_id", "generation"):
             _require(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", s[key]))
         _require(0 < len(s["display_name"]) <= 128 and s["display_name"].isprintable())
@@ -146,6 +149,45 @@ class _RecordedProfile:
         self.web["/"] = self.web["/index.html"] = index.replace(b"<head>", b"<head>" + tags.encode()), kind
         self.credential = self.tab_proof = self.csrf = self.closed = None
         self.failures = 0
+        self.packet_root = packet_root
+        self.fifo = self._recording()
+        status = None if self.empty else {k: self.baseline[k] for k in _EVIDENCE}
+        fifo = None if self.fifo is None else {k: self.fifo.trace[k] for k in
+                ("project_id", "record_key", "stimulus_sha256", "stimulus_bytes")}
+        # Stable across reader generations, distinct across physical restores and enrollments.
+        identity = [s["workspace_id"], self.baseline, fifo]
+        key = sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.catalog = dict(workspace_id=s["workspace_id"], generation=s["generation"],
+                            catalog_sha256=key, status=status, fifo=fifo)
+        self.views = ViewStore(prefs, self.catalog, rows if rows is not None else {})
+
+    def _recording(self):
+        if self.packet_root is None:
+            return None
+        key = self.session.get("fifo_sha256")
+        names = set() if self.empty else {"LOCAL-REVIEW.json", "LOCAL-ARTIFACTS.frame"}
+        if key:
+            names.add("fifo")
+        _require({path.name for path in self.packet_root.iterdir()} == names)
+        # A bind mount may be read-only to the reader but mutable from the host.
+        # Check the actual current files as well as the initial in-memory lease.
+        if not self.empty:
+            for name, pin in (("LOCAL-REVIEW.json", "review_sha256"),
+                              ("LOCAL-ARTIFACTS.frame", "frame_sha256")):
+                raw = _read(self.packet_root / name, 1 << 20)
+                _require(sha256(raw).hexdigest() == self.baseline[pin])
+        if key:
+            return load_fifo(self.packet_root / "fifo", key)
+        return None
+
+    def _available(self):
+        try:
+            # Recheck the pinned packet before issuing access and on every protected
+            # request. Serve only the same verified bytes, never a user-selected path.
+            _require(self._recording() == self.fifo)
+        except (ValueError, OSError, RuntimeError):
+            return "withdrawn"
+        return "ready" if self.probe(self.baseline) else "unavailable"
 
     def _revoked(self):
         if not self.closed:
@@ -269,25 +311,34 @@ class _RecordedProfile:
         status = method == "GET" and path == "/api/runtime/status"
         pair = method == "POST" and path == "/api/runtime/pair"
         preference = method in ("GET", "PUT") and path == "/api/runtime/selection"
-        if not (status or pair or preference or method == "GET" and self._read_path(path)):
+        workbench = method in ("GET", "PUT") and path == "/api/runtime/workbench"
+        catalog = method == "GET" and path == "/api/runtime/catalog"
+        fifo_path = f"/api/recorded/fifo/{FIFO_SHA256}/"
+        fifo = method == "GET" and path in (fifo_path + "trace", fifo_path + "stimulus")
+        if (catalog or fifo or workbench) and request.scope["query_string"]:
+            return _failure(404)
+        if not (status or pair or preference or workbench or catalog or fifo
+                or method == "GET" and self._read_path(path)):
             return _failure(404)
         if self._revoked():
             return self._status(False) if status else _failure(401)
         if not (status or pair or self._authenticated(request)):
             return _failure(401)
-        if preference and write and h.getlist("x-csrf-token") != [self.csrf]:
+        if (preference or workbench) and write and h.getlist("x-csrf-token") != [self.csrf]:
             return _failure(403)
         try:
-            payload = await _payload(request) if write else None
+            payload = await _payload(request, MAX_BYTES if workbench else 2048) if write else None
         except (ValueError, RecursionError):
             return _failure(400)
         try:
-            available = await run_in_threadpool(self.probe, self.baseline)
+            available = await run_in_threadpool(self._available)
         except Exception:
-            available = False
+            available = "unavailable"
+        if available == "withdrawn":
+            self.closed = "withdrawn"
         if self._revoked():
             return self._status(False) if status else _failure(401)
-        if not available:
+        if available != "ready":
             return self._status(False, unavailable=True) if status else _failure(503)
         if status:
             return self._status(self._authenticated(request))
@@ -298,7 +349,26 @@ class _RecordedProfile:
                 return _failure(400)
         if not self._authenticated(request):
             return _failure(401)
+        if catalog:
+            return JSONResponse(self.catalog)
+        if fifo:
+            if self.fifo is None:
+                return _failure(404)
+            if path.endswith("/trace"):
+                return JSONResponse(self.fifo.trace)
+            return Response(self.fifo.stimulus, media_type="application/json", headers={
+                "Content-Disposition": 'attachment; filename="stimulus.json"',
+                "X-Content-SHA256": self.fifo.trace["stimulus_sha256"],
+            })
+        if workbench:
+            try:
+                result = self.views.write(payload) if write else self.views.read()
+            except ValueError:
+                return _failure(409, "Reopen the workspace and check the saved view.")
+            return _failure(401) if self._revoked() else JSONResponse(result)
         if preference:
+            if write and self.views.path.exists():
+                return _failure(409, "Save the full Workbench view instead.")
             return self._selection(payload)
         response = await call_next(request)
         if self._revoked() or not self._authenticated(request):
@@ -315,7 +385,7 @@ def create_local_workbench():
     os.environ["DATABASE_URL"] = os.environ["VERIFORGE_DATABASE_URL"] = _READER
     root = Path("/app")
     _require(os.getuid() == 1 and 70 in os.getgroups())
-    _require(all(os.statvfs(path).f_flag & os.ST_RDONLY for path in (root, "/control", "/socket")))
+    _require(all(os.statvfs(path).f_flag & os.ST_RDONLY for path in (root, "/control", "/socket", "/packet")))
     pins, web = _installation(root)
     from veriforge.core import daily_workspace as workspace
     from .app import create_app
@@ -326,7 +396,9 @@ def create_local_workbench():
         return (baseline.get("empty") is True or startup.store.local_status_review_available()) and _probe(engine, baseline)
 
     try:
-        profile = _RecordedProfile(Path("/control"), Path("/prefs"), pins["head"], web, probe)
+        rows = {}
+        profile = _RecordedProfile(Path("/control"), Path("/prefs"), pins["head"], web, probe,
+                                   packet_root=Path("/packet"), rows=rows)
         app = create_app(engine, initialize_catalog=False)
         app.middleware("http")(profile.dispatch)
         if profile.empty:
@@ -334,6 +406,16 @@ def create_local_workbench():
         else:
             packet = workspace.load_packet()
             observed = workspace.inspect_workspace(engine, packet)
+            # The exact cohort and immutable association metadata were checked above.
+            with engine.connect() as conn:
+                for row_id, name, attempt, length in conn.execute(text("""
+                    SELECT id, artifact_id, native_attempt_id, size_bytes
+                    FROM investigation_artifacts WHERE version_id = :version
+                """), {"version": observed["version_id"]}):
+                    case = name.split(".")[1] if attempt else None
+                    _require(case is None or case in _CASE_IDS)
+                    rows[row_id] = (case, length)
+            _require(len(rows) == observed["artifact_count"])
             sources = tuple((name, pins["files"]["src/veriforge/" + name]) for name in startup._FILES)
             binding = startup.LocalStatusStartupBinding(
                 root / "src/veriforge", sources, packet.review, workspace.REVIEW_SHA256)

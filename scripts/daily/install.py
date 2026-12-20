@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from .support import HOME, PG, ROOT, cli, digest, engine, files, image_id, invoke, require, save
+from .recordings import fifo
 
 CACHED = "veriforge-next-app:n9-status-portable-r1-offline"
 CACHED_ID = "sha256:474c38dbc5947baf4a732d59076e34d5ac6d93bd941bb67c1a3203c485fe89f7"
@@ -55,6 +56,7 @@ def install(online=False):
         require(git("rev-parse", "HEAD").decode().strip() == head and not git("status", "--porcelain", "--", *PATHS),
                 "Source changed during installation.")
         release = dict(head=head, engine=engine_id, image=image_id(tag), tag=tag, pg=pg_id,
+                       fifo_sha256=fifo.FIFO_SHA256,
                        policy=files(context / "infra/app/daily"),
                        compose=digest((ROOT / "compose.daily.yaml").read_bytes()))
         save(HOME / "Installations" / (head + ".json"), release)

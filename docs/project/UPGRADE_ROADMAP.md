@@ -1,5 +1,9 @@
 # VerifForge Next upgrade roadmap
 
+## Recorded investigation Workbench
+
+[Group 04](https://github.com/desanv01/VerifForge-Next/pull/92) brings project navigation, saved views, search, firmware comparison, binary inspection and an optional historical FIFO recording to the [daily reader](DAILY_WORKBENCH.md). The [design guide](../design/DESIGN.md) describes shared interactions and domain boundaries. The existing SQL cohort and four firmware cases retain their own identities. Enrolling FIFO does not create a live campaign. Fresh execution, independently checked replay, ZIP retrieval and broader historical adoption remain separate.
+
 ## Daily local access · 20 December 2026
 
 The [Windows reader](DAILY_WORKBENCH.md) provides a persistent successor workspace, explicit recorded import, fresh reader authorization, Workbench selection recovery and isolated backup checks. The saved STATUS replay retains its own attempt and binary row across reader and PostgreSQL replacement. See [PR 90](https://github.com/desanv01/VerifForge-Next/pull/90). Original-data adoption, controlled active-job interruption, a witnessed host reboot and desktop packaging remain separate.
