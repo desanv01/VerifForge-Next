@@ -79,7 +79,7 @@ export function sameReview(a: Runtime, b: Runtime) {
 
 // Pairing and navigation preferences are the only writes on this profile.
 // The session cookie stays HttpOnly. Neither code nor CSRF value enters a URL or cache.
-async function writeRuntime(path: 'pair' | 'selection', body: object, signal: AbortSignal, csrf?: string) {
+export async function writeRuntime(path: 'pair' | 'workbench', body: object, signal: AbortSignal, csrf?: string) {
   const response = await fetch(`/api/runtime/${path}`, {
     method: path === 'pair' ? 'POST' : 'PUT', cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-CSRF-Token': csrf, ...tabHeaders() } : {}) },
@@ -116,13 +116,6 @@ export function savedCase(raw: unknown, evidence: Evidence): CaseId | null | 'un
   return value.case_id
 }
 
-export async function saveCase(runtime: Runtime, case_id: CaseId, signal: AbortSignal) {
-  requireMatch(runtime.csrf_token && runtime.evidence && runtime.expires_at * 1000 > Date.now())
-  const { project_id, investigation_id, version_id } = runtime.evidence
-  const result = await writeRuntime('selection', { project_id, investigation_id, version_id, case_id }, signal, runtime.csrf_token)
-  requireMatch(savedCase(result, runtime.evidence) === case_id)
-}
-
 const selector = 'admission_schema=local_status'
 
 async function resolveVersion(evidence: Evidence, signal: AbortSignal) {
@@ -151,7 +144,7 @@ async function resolveVersion(evidence: Evidence, signal: AbortSignal) {
   return selected
 }
 
-export async function openRecorded(evidence: Evidence, session: AbortSignal) {
+export async function openRecorded(evidence: Evidence, session: AbortSignal, readLegacy = true) {
   const signal = AbortSignal.any([session, AbortSignal.timeout(30000)])
   const project = await investigationGet('/projects', raw => {
     const { items } = raw as { items: { id: string; name: string; kind: string; domains: string[] }[] }
@@ -160,7 +153,8 @@ export async function openRecorded(evidence: Evidence, session: AbortSignal) {
       typeof matches[0].name === 'string' && matches[0].domains.includes('firmware'))
     return matches[0].name
   }, signal)
-  const selection = await investigationGet('/runtime/selection', value => savedCase(value, evidence), signal)
+  const selection = readLegacy
+    ? await investigationGet('/runtime/selection', value => savedCase(value, evidence), signal) : null
   const version = await resolveVersion(evidence, signal)
   const path = versionPath(version.investigationId, version.id)
   const detail = await investigationGet(path, v => parseLocalStatusDetail(v, version), signal)
