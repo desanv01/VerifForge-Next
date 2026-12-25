@@ -161,7 +161,7 @@ def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=Non
     if any(output.iterdir()):
         raise ValueError("attempt directory must be empty; evidence is never overwritten")
     started = time.monotonic()
-    (output / "experiment.json").write_text(experiment.model_dump_json(indent=2))
+    (output / "experiment.json").write_bytes(experiment.model_dump_json(indent=2).encode())
     (output / "stimulus.json").write_bytes(raw)
     tools, identity, trace, signature, uncertainties = [], None, [], None, []
     status, verdict, cycles = "completed", "unsupported", 0
@@ -183,7 +183,7 @@ def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=Non
         source = ROOT / "targets/fifo/fifo.sv"
         shutil.copyfile(source, output / "fifo.sv")
         contract = reviewed_contract(experiment.parameters)
-        (output / "contract.json").write_text(contract.model_dump_json(indent=2))
+        (output / "contract.json").write_bytes(contract.model_dump_json(indent=2).encode())
         shutil.copyfile(Path(oracle.__file__), output / "checker.py")
         environment = {"tools": [t.model_dump() for t in tools], "platform": platform.platform(),
                        **harness_identity(), "release": release or os.getenv("VF_FIFO_RELEASE")}
@@ -240,11 +240,11 @@ def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=Non
         artifacts=tuple(artifacts), failure_signature=signature, requirement_coverage=("FIFO_BEHAVIOR",) if trace else (),
         usage=ResourceUsage(cycles=cycles, wall_time_seconds=float(time.monotonic()-started), artifact_bytes=sum(a.size_bytes for a in artifacts)),
         uncertainties=tuple(uncertainties))
-    (output / "result.json").write_text(result.model_dump_json(indent=2))
+    (output / "result.json").write_bytes(result.model_dump_json(indent=2).encode())
     if result.execution_status == "completed" and sum(p.stat().st_size for p in output.rglob("*") if p.is_file() and "build" not in p.relative_to(output).parts) > experiment.budget.max_artifact_bytes:
         result = AttemptResult.model_validate({**result.model_dump(), "verdict": "resource_limit", "failure_signature": None,
             "uncertainties": (*result.uncertainties, "Final report/evidence exceeded the artifact byte budget; retained for diagnosis.")})
-        (output / "result.json").write_text(result.model_dump_json(indent=2))
+        (output / "result.json").write_bytes(result.model_dump_json(indent=2).encode())
     return result
 
 

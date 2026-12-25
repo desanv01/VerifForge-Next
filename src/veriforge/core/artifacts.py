@@ -125,17 +125,33 @@ def attempt_snapshot(session, attempt_id: str, *, root=None, checked_required=Fa
         raise service.Conflict("Evidence is unavailable, unsafe, changed, or exceeds bounds") from error
 
 
-def artifact_list(session, attempt_id, *, root=None):
-    _, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root)
+def artifact_list(session, attempt_id, *, root=None, fifo=False):
+    if fifo:
+        from .fifo_evidence import snapshot
+        _, experiment, result, *_ = snapshot(session, attempt_id, root=root)
+    else:
+        _, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root)
     portable = experiment_adapter(experiment).portable_artifacts
+    if fifo:
+        portable = (*portable, "dump.vcd")
     return {"items": [{**ref.model_dump(mode="json"), "downloadable": result.identity is not None and ref.path in portable} for ref in result.artifacts]}
 
 
-def artifact_download(session, attempt_id, artifact_id, *, root=None):
-    directory, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root, checked_required=True)
+def artifact_download(session, attempt_id, artifact_id, *, root=None, fifo=False):
+    if fifo:
+        from .fifo_evidence import snapshot
+        directory, experiment, result, *_ = snapshot(session, attempt_id, root=root)
+    else:
+        directory, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root, checked_required=True)
     ref = next((item for item in result.artifacts if item.artifact_id == artifact_id), None)
     if ref is None:
         raise service.NotFound(artifact_id)
+    if fifo and ref.path == "dump.vcd":
+        try:
+            return snapshot_bytes(contained(directory, ref.path), LIMITS.max_bytes,
+                                  sha256=ref.sha256, size=ref.size_bytes), ref
+        except (ValueError, OSError) as error:
+            raise service.Conflict("Waveform missing or changed") from error
     if ref.path not in experiment_adapter(experiment).portable_artifacts:
         raise service.NotFound(artifact_id)
     from veriforge.evidence import portable_artifact_bytes
@@ -249,10 +265,43 @@ def recover_exports(session):
     return session.execute(update(EvidenceExport).where(EvidenceExport.status == "running", EvidenceExport.started_at < now() - timedelta(seconds=120)).values(status="failed", lease=identifier(), error_type="WorkerInterrupted", finished_at=now())).rowcount
 
 
-def execute_export(export_id, *, sessions=None, root=None):
+def _fifo_export(sessions, row, destination, root, workspace_id, guard):
+    """A single verified in-memory snapshot. Never stage unrequested simulator files."""
+    from .fifo_evidence import build_zip
+    with sessions() as session:
+        data = build_zip(session, row, workspace_id, root=root)
+    if not guard():
+        raise ValueError("Export permission withdrawn")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    no_links(destination)
+    with destination.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    if snapshot_bytes(destination, len(data), size=len(data)) != data:
+        raise ValueError("Export readback differs")
+    with sessions.begin() as session:
+        if not guard():
+            raise ValueError("Export permission withdrawn")
+        published = session.execute(update(EvidenceExport).where(
+            EvidenceExport.id == row.id, EvidenceExport.attempt_id == row.attempt_id,
+            EvidenceExport.lease == row.lease, EvidenceExport.status == "running"
+        ).values(status="completed", sha256=hashlib.sha256(data).hexdigest(),
+                 size_bytes=len(data), error_type=None, finished_at=now()))
+        if not guard():
+            raise ValueError("Export permission withdrawn")
+    if not published.rowcount:
+        no_links(destination)
+        destination.unlink(missing_ok=True)
+    return {"accepted": bool(published.rowcount)}
+
+
+def execute_export(export_id, *, sessions=None, root=None, fifo_workspace=None, guard=None):
     from .database import make_engine, session_factory
     sessions = sessions or session_factory(make_engine())
     with sessions.begin() as session:
+        if fifo_workspace is not None and (not fifo_workspace or guard is None or not guard()):
+            return {"accepted": False}
         # Atomic claim independently guards duplicate RQ delivery.
         claimed = session.execute(update(EvidenceExport).where(EvidenceExport.id == export_id, EvidenceExport.status == "queued").values(status="running", started_at=now()))
         if not claimed.rowcount:
@@ -264,6 +313,8 @@ def execute_export(export_id, *, sessions=None, root=None):
     files = {}
     try:
         destination = export_path(row, root)
+        if fifo_workspace is not None:
+            return _fifo_export(sessions, row, destination, root, fifo_workspace, guard)
         with sessions() as session:
             directory, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root, checked_required=True)
         # Export only from a private verified byte snapshot. An evidence-directory
@@ -297,7 +348,9 @@ def execute_export(export_id, *, sessions=None, root=None):
                 destination.unlink(missing_ok=True)
             return {"accepted": bool(published.rowcount)}
     except Exception as error:
-        if destination is not None:
+        # A FIFO failure can include a lost DB acknowledgment or a pre-existing
+        # destination. Preserve private bytes until lease-aware reconciliation.
+        if destination is not None and fifo_workspace is None:
             try:
                 no_links(destination)
                 destination.unlink(missing_ok=True)
