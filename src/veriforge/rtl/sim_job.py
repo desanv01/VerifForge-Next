@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 from cocotb_tools.runner import get_runner
+from cocotb_tools.check_results import get_results
 
 
 def main():
@@ -11,9 +12,13 @@ def main():
     runner.build(sources=[job["source"]], hdl_toplevel="fifo", build_dir=job["build"],
                  parameters=job["parameters"], build_args=["-Wno-fatal"], waves=True)
     (Path(job["output"]) / "built.marker").write_text("build completed; functional verdict pending")
-    runner.test(hdl_toplevel="fifo", test_module="veriforge.rtl.sim_test", build_dir=job["build"],
+    report = runner.test(hdl_toplevel="fifo", test_module="veriforge.rtl.sim_test", build_dir=job["build"],
                 test_dir=job["output"], waves=True,
-                extra_env={"VF_STIMULUS": job["stimulus"], "VF_OBSERVED": job["observed"]})
+                extra_env={"VF_STIMULUS": job["stimulus"], "VF_OBSERVED": job["observed"],
+                           "VF_STIMULUS_SHA256": job["stimulus_sha256"],
+                           "VF_SAMPLE_COUNT": str(job["sample_count"])})
+    if get_results(report) != (1, 0):
+        raise RuntimeError("FIFO driver did not finish successfully")
 
 
 if __name__ == "__main__":

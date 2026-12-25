@@ -21,6 +21,11 @@ from . import oracle
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = {"fifo_correct": 0, "fifo_reset_bug": 1}
+OUTPUT_FILES = frozenset({
+    "result.json", "built.marker", "checker.py", "consumed.json", "contract.json",
+    "dump.vcd", "environment.json", "execution.log", "experiment.json", "fifo.sv",
+    "job.json", "observed.json", "results.xml", "stimulus.json",
+})
 
 
 def digest(data):
@@ -28,7 +33,66 @@ def digest(data):
 
 
 def encoded(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def strict_json(raw: bytes):
+    def unique(pairs):
+        record = dict(pairs)
+        if len(record) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return record
+
+    def invalid(_):
+        raise ValueError("nonfinite JSON value")
+
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+    except RecursionError as error:
+        raise ValueError("excessive JSON nesting") from error
+
+
+def stimulus_for(experiment, raw=None):
+    expanded = oracle.expand(experiment)
+    if raw is None:
+        raw = encoded(expanded)
+    if (type(raw) is not bytes or len(raw) > experiment.budget.max_artifact_bytes
+            or encoded(strict_json(raw)) != encoded(expanded)):
+        raise ValueError("stored stimulus differs from typed experiment")
+    return raw, expanded
+
+
+def harness_identity():
+    folder = Path(__file__).parent
+    return {"driver_hash": digest((folder / "sim_test.py").read_bytes()),
+            "runner_hash": digest((folder / "sim_job.py").read_bytes()),
+            "adapter_hash": digest(Path(__file__).read_bytes())}
+
+
+def check_observations(experiment, stimulus, observed, identity):
+    """Check *all* samples before looking for the first design divergence."""
+    if not isinstance(observed, list) or len(observed) != len(stimulus):
+        raise ValueError("incomplete simulator observations")
+    for cycle, got in enumerate(observed):
+        if (not isinstance(got, dict) or got.keys() != {"cycle", "data", "empty", "full"}
+                or type(got["cycle"]) is not int or got["cycle"] != cycle
+                or type(got["data"]) is not int or not 0 <= got["data"] < 2**experiment.parameters.width
+                or type(got["empty"]) is not bool or type(got["full"]) is not bool):
+            raise ValueError("invalid simulator sample")
+    expected = oracle.expected_trace(stimulus, experiment.parameters.depth)
+    difference = oracle.compare(expected, observed)
+    trace = tuple(TraceSample(cycle=want["cycle"], operation_index=want["operation_index"],
+        write_accepted=want["accepted_write"], read_accepted=want["accepted_read"],
+        expected_data=want["data"], observed_data=got["data"], expected_full=want["full"],
+        observed_full=got["full"], expected_empty=want["empty"], observed_empty=got["empty"])
+        for want, got in zip(expected, observed, strict=True))
+    signature = None
+    if difference:
+        signature = FailureSignature(requirement_id="FIFO_BEHAVIOR", failure_class="fifo."+difference["signal"],
+            first_cycle=difference["cycle"], expected=str(difference["expected"]), observed=str(difference["observed"]),
+            signature_hash=digest(encoded({"contract": identity.contract_hash, "checker": identity.checker_hash,
+                "requirement": "FIFO_BEHAVIOR", "class": "fifo."+difference["signal"]})))
+    return trace, signature
 
 
 def reviewed_contract(parameters: FifoParameters | None = None) -> BehavioralContract:
@@ -88,16 +152,17 @@ def _bounded(command, directory, env, seconds, cancel_event, byte_limit):
     return process.returncode, reason
 
 
-def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=None) -> AttemptResult:
-    experiment = Experiment.model_validate(experiment)
+def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=None,
+                   stimulus_bytes: bytes | None = None, release: str | None = None) -> AttemptResult:
+    experiment = Experiment.model_validate(experiment.model_dump() if isinstance(experiment, Experiment) else experiment)
+    raw, stimulus = stimulus_for(experiment, stimulus_bytes)
     output = Path(output_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError("attempt directory must be empty; evidence is never overwritten")
     started = time.monotonic()
     (output / "experiment.json").write_text(experiment.model_dump_json(indent=2))
-    stimulus = oracle.expand(experiment)
-    (output / "stimulus.json").write_bytes(encoded(stimulus))
+    (output / "stimulus.json").write_bytes(raw)
     tools, identity, trace, signature, uncertainties = [], None, [], None, []
     status, verdict, cycles = "completed", "unsupported", 0
     scratch = None
@@ -121,14 +186,14 @@ def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=Non
         (output / "contract.json").write_text(contract.model_dump_json(indent=2))
         shutil.copyfile(Path(oracle.__file__), output / "checker.py")
         environment = {"tools": [t.model_dump() for t in tools], "platform": platform.platform(),
-                       "driver_hash": digest((Path(__file__).parent / "sim_test.py").read_bytes()),
-                       "runner_hash": digest((Path(__file__).parent / "sim_job.py").read_bytes())}
+                       **harness_identity(), "release": release or os.getenv("VF_FIFO_RELEASE")}
         (output / "environment.json").write_bytes(encoded(environment))
         identity = EvidenceIdentity(source_hash=digest(encoded({"source": digest(source.read_bytes()), "variant": FIXTURES[experiment.fixture_id], "parameters": experiment.parameters.model_dump()})),
             checker_hash=digest((output / "checker.py").read_bytes()), contract_hash=canonical_hash(contract),
             experiment_hash=canonical_hash(experiment), environment_hash=digest(encoded(environment)))
         scratch = tempfile.TemporaryDirectory(prefix="veriforge-rtl-build-")
         job = {"source": str(output / "fifo.sv"), "build": scratch.name, "output": str(output),
+               "stimulus_sha256": digest(raw), "sample_count": len(stimulus),
                "stimulus": str(output / "stimulus.json"), "observed": str(output / "observed.json"),
                "parameters": {"WIDTH": experiment.parameters.width, "DEPTH": experiment.parameters.depth,
                               "RESET_BUG": FIXTURES[experiment.fixture_id]}}
@@ -146,21 +211,14 @@ def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=Non
         elif code != 0 or not (output / "observed.json").exists():
             verdict = "harness_error" if (output / "built.marker").exists() else "build_error"
         else:
-            observed = json.loads((output / "observed.json").read_text())
-            expected = oracle.expected_trace(stimulus, experiment.parameters.depth)
-            difference = oracle.compare(expected, observed)
+            receipt = {"stimulus_sha256": digest(raw), "stimulus_size": len(raw), "sample_count": len(stimulus)}
+            if ((output / "stimulus.json").read_bytes() != raw
+                    or (output / "consumed.json").read_bytes() != encoded(receipt)):
+                raise ValueError("driver consumption receipt differs")
+            observed = strict_json((output / "observed.json").read_bytes())
+            trace, signature = check_observations(experiment, stimulus, observed, identity)
             cycles = len(observed)
-            for want, got in zip(expected, observed):
-                trace.append(TraceSample(cycle=want["cycle"], operation_index=want["operation_index"],
-                    write_accepted=want["accepted_write"], read_accepted=want["accepted_read"],
-                    expected_data=want["data"], observed_data=got["data"], expected_full=want["full"],
-                    observed_full=got["full"], expected_empty=want["empty"], observed_empty=got["empty"]))
-            verdict = "design_mismatch" if difference else "pass_within_scope"
-            if difference:
-                signature = FailureSignature(requirement_id="FIFO_BEHAVIOR", failure_class="fifo."+difference["signal"],
-                    first_cycle=difference["cycle"], expected=str(difference["expected"]), observed=str(difference["observed"]),
-                    signature_hash=digest(encoded({"contract": identity.contract_hash, "checker": identity.checker_hash,
-                        "requirement": "FIFO_BEHAVIOR", "class": "fifo."+difference["signal"]})))
+            verdict = "design_mismatch" if signature else "pass_within_scope"
     except (NotImplementedError, importlib.metadata.PackageNotFoundError) as exc:
         uncertainties.append(str(exc))
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -198,15 +256,14 @@ def replay(attempt_dir: Path, output_dir: Path, *, cancel_event=None):
         if not path.is_relative_to(previous) or digest(path.read_bytes()) != artifact.sha256:
             raise ValueError("replay artifact identity mismatch")
     experiment = Experiment.model_validate_json((previous / "experiment.json").read_text())
-    if json.loads((previous / "stimulus.json").read_text()) != oracle.expand(experiment):
-        raise ValueError("stored stimulus differs from typed experiment")
+    raw, _ = stimulus_for(experiment, (previous / "stimulus.json").read_bytes())
     if result.identity and (result.identity.experiment_hash != canonical_hash(experiment) or result.identity.checker_hash != digest(Path(oracle.__file__).read_bytes())):
         raise ValueError("replay experiment/checker identity changed")
     active_source = digest(encoded({"source": digest((ROOT / "targets/fifo/fifo.sv").read_bytes()),
         "variant": FIXTURES.get(experiment.fixture_id), "parameters": experiment.parameters.model_dump()}))
     if result.identity and (result.identity.source_hash != active_source or result.identity.contract_hash != canonical_hash(reviewed_contract(experiment.parameters))):
         raise ValueError("replay source/contract identity changed")
-    replayed = run_experiment(experiment, output_dir, cancel_event=cancel_event)
+    replayed = run_experiment(experiment, output_dir, cancel_event=cancel_event, stimulus_bytes=raw)
     if result.identity and replayed.identity and (result.identity.source_hash != replayed.identity.source_hash or result.identity.contract_hash != replayed.identity.contract_hash):
         raise ValueError("replay source/contract identity changed")
     return replayed

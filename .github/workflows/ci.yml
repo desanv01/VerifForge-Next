@@ -42,15 +42,19 @@ jobs:
           def classify(paths, force=False):
               shared = force or any(p.startswith('.github/workflows/') for p in paths)
               python = shared or any(
-                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/', 'scripts/daily/'))
+                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/', 'scripts/daily/', 'scripts/execution/'))
                   or p in ('pyproject.toml', 'uv.lock', 'alembic.ini', 'compose.daily.yaml',
                            'VerifForge-Next.cmd', 'scripts/veriforge.py', 'scripts/veriforge.ps1') for p in paths)
               web = shared or any(p.startswith('apps/web/') for p in paths)
               fifo = shared or any(
                   p.startswith(('src/veriforge/rtl/', 'src/veriforge/contracts/',
-                                'targets/fifo/', 'tests/rtl/'))
+                                'targets/fifo/', 'tests/rtl/', 'scripts/execution/',
+                                'src/veriforge/core/fifo_', 'src/veriforge/api/execution_workbench',
+                                'src/veriforge/evidence/', 'infra/app/execution/'))
                   or p in ('pyproject.toml', 'uv.lock', 'infra/rtl/Dockerfile',
-                           'tests/acceptance/test_rtl_acceptance.py') for p in paths)
+                           'tests/acceptance/test_rtl_acceptance.py', 'src/veriforge/core/artifacts.py',
+                           'src/veriforge/core/worker.py', 'src/veriforge/core/service.py',
+                           'scripts/veriforge.py', 'infra/app/Dockerfile.execution') for p in paths)
               return {'python': python, 'web': web, 'fifo': fifo}
 
           base = os.environ.get('BASE_SHA', '')
