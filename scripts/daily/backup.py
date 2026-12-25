@@ -84,8 +84,13 @@ def _canonical_check(expression):
     return _ENUM_ARRAY.sub(normalize, expression)
 
 
-def _census(ws):
-    census = json.loads(ws.sql(_CENSUS))
+def _census(ws, *, fifo_studies=False):
+    sql = _CENSUS
+    if fifo_studies:
+        sql = sql.replace("NOT rolcanlogin FROM pg_roles WHERE rolname='vf_writer'",
+                          "count(*)=2 AND NOT bool_or(rolcanlogin) FROM pg_roles WHERE rolname IN ('vf_api','vf_worker')")
+        sql = sql.replace("usename='vf_writer'", "usename IN ('vf_api','vf_worker')")
+    census = json.loads(ws.sql(sql))
     definitions = census.pop("definitions")
     # Require an exact round trip before normalizing the narrow PG16 rendering.
     def fingerprint():

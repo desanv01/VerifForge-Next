@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
+import struct
 from typing import Annotated, Callable, Literal
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -368,6 +370,61 @@ def _screen_content(data: bytes) -> None:
         raise ValueError("portable evidence must be UTF-8 text") from exc
     if _SENSITIVE.search(content):
         raise ValueError("portable evidence contains possible secret or local machine path")
+
+
+# This profile emits a single deterministic, uncompressed ZIP representation.
+# No decompressor, archive extraction or filesystem access is needed on reopen.
+FIFO_MEMBERS = (
+    "manifest.json", "experiment.json", "REPORT.txt",
+    "artifacts/stimulus.json", "artifacts/observed.json", "artifacts/contract.json",
+    "artifacts/checker.py", "artifacts/fifo.sv",
+)
+FIFO_ZIP_LIMIT = 10 * 1024 * 1024
+
+
+def fifo_archive(files: dict[str, bytes]) -> bytes:
+    if set(files) != set(FIFO_MEMBERS) or sum(map(len, files.values())) > FIFO_ZIP_LIMIT:
+        raise ValueError("Invalid FIFO archive inventory")
+    output = BytesIO()
+    with ZipFile(output, "w", allowZip64=False) as archive:
+        for name in FIFO_MEMBERS:
+            _screen_content(files[name])
+            info = ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = 0o100444 << 16
+            archive.writestr(info, files[name], compress_type=ZIP_STORED)
+    if output.tell() > FIFO_ZIP_LIMIT:
+        raise ValueError("Oversized FIFO archive")
+    return output.getvalue()
+
+
+def read_fifo_archive(data: bytes) -> dict[str, bytes]:
+    """Bound the central directory before the parser allocates per-entry objects."""
+    if not 22 <= len(data) <= FIFO_ZIP_LIMIT:
+        raise ValueError("Invalid archive length")
+    end = struct.unpack("<4s4H2LH", data[-22:])
+    count = len(FIFO_MEMBERS)
+    directory_size = sum(46 + len(name) for name in FIFO_MEMBERS)
+    if end != (b"PK\x05\x06", 0, 0, count, count, directory_size, len(data) - 22 - directory_size, 0):
+        raise ValueError("Invalid FIFO central directory")
+    try:
+        with ZipFile(BytesIO(data), allowZip64=False) as archive:
+            entries = archive.infolist()
+            if tuple(entry.orig_filename for entry in entries) != FIFO_MEMBERS:
+                raise ValueError("Unexpected FIFO archive member")
+            if (sum(entry.file_size for entry in entries) > FIFO_ZIP_LIMIT
+                    or any(entry.compress_type != ZIP_STORED or entry.compress_size != entry.file_size
+                           or entry.flag_bits or entry.external_attr != 0o100444 << 16
+                           or entry.extra or entry.comment for entry in entries)):
+                raise ValueError("Unsupported FIFO archive encoding")
+            # read() checks each CRC. Rebuilding also checks the local headers,
+            # offsets, flags and lack of hidden prefixes, gaps and trailers.
+            files = {entry.filename: archive.read(entry) for entry in entries}
+    except (BadZipFile, RuntimeError, struct.error, EOFError, OSError, OverflowError) as error:
+        raise ValueError("Unreadable FIFO archive") from error
+    if fifo_archive(files) != data:
+        raise ValueError("Noncanonical FIFO archive")
+    return files
 
 
 def _portable_bytes(root: Path, ref: ArtifactReference, limits: ExportLimits, experiment: ValidatedExperiment) -> bytes:

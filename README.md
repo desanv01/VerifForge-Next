@@ -18,6 +18,8 @@ A local engineering workbench for checking hardware and firmware behavior. Turn 
 
 ## Project status
 
+**Run a fresh FIFO study on Windows.** Open `VerifForge-Next.cmd`, choose **F** and follow the [FIFO studies guide](docs/project/FIFO_STUDIES.md). Edit a directed input, run the correct or seeded reset variant with Verilator, inspect the independent cycle check, replay the saved stimulus and verify the selected evidence ZIP. The execution workspace has its own storage and an explicit history-only mode. No model key is required.
+
 The [daily Windows Workbench](docs/project/DAILY_WORKBENCH.md) opens recorded investigations in a persistent local workspace. Compare the original STATUS write with its correction, search for a register address and inspect the restored replay’s own 248-byte program. With the separately reviewed FIFO recording enrolled, inspect all 18 sampled cycles and download the original stimulus. A public checkout includes no private recordings. New execution remains a separate development workflow.
 
 | Area | Evidence and current boundary |

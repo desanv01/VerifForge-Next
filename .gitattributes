@@ -20,6 +20,10 @@ src/veriforge/kicad/resource_api.py text eol=lf
 # These files are hashed as raw bytes by the Vivado loader and RTL study.
 src/veriforge/vivado/storage.py text eol=lf
 src/veriforge/rtl/oracle.py text eol=lf
+src/veriforge/rtl/runner.py text eol=lf
+src/veriforge/rtl/sim_job.py text eol=lf
+src/veriforge/rtl/sim_test.py text eol=lf
+infra/app/execution/** text eol=lf
 src/veriforge/arithmetic/oracle.py text eol=lf
 src/veriforge/axi_lite/oracle.py text eol=lf
 targets/fifo/fifo.sv text eol=lf

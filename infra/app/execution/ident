@@ -1,0 +1,3 @@
+fifo daemon vf_api
+fifo bin vf_worker
+fifo daemon vf_history
