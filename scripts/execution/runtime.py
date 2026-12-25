@@ -1,0 +1,205 @@
+"""Owned FIFO roles. Reuse the daily controller's PG identity, setup and exact stop checks."""
+import json
+from pathlib import Path
+import secrets
+import time
+from urllib.request import build_opener, ProxyHandler
+
+from daily.runtime import Runtime, OP, OWNER, NoRedirect, choose_port
+from daily.support import HOME, ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
+
+ROLES = ("api", "worker", "simulator", "broker")
+USERS = {"api": "2:2", "worker": "1:1", "simulator": "1000:1000", "broker": "1000:1000"}
+SEAL = "ALTER ROLE vf_api NOLOGIN; ALTER ROLE vf_worker NOLOGIN;"
+COUNT = """SELECT (SELECT count(*) FROM attempts WHERE execution_status IN ('queued','running')) +
+                   (SELECT count(*) FROM evidence_exports WHERE status IN ('queued','running'))"""
+
+
+class FifoRuntime(Runtime):
+    def __init__(self, state):
+        super().__init__(state)
+        self.prefix = "vf-fifo-" + self.owner
+        self.record = HOME / "FIFO" / "Registry" / (self.owner + ".json")
+        self.control = self.record.parent / self.owner / "control"
+        self.policy = self.record.parent / self.owner / "policy"
+        self.artifacts = self.root / "artifacts"
+
+    def verify_install(self, compute=False):
+        for key in ("image", "pg") + (("scheduler", "simulator") if compute else ()):
+            require(image_id(self.release[key]) == self.release[key], f"Restore the pinned {key} image.")
+        require(digest((ROOT / "compose.daily.yaml").read_bytes()) == self.release["compose"]
+                and files(self.policy) == self.release["policy"], "Controller or PostgreSQL policy changed.")
+        for path in (self.policy, self.control, self.artifacts):
+            require(local_path(path) == path and path.is_dir(), "Invalid FIFO workspace storage.")
+
+    def _image(self, role):
+        return self.release[{"broker": "scheduler", "simulator": "simulator"}.get(role, "image")]
+
+    def _mounts(self, role):
+        if role in ("broker", "simulator"):
+            return {"broker" if role == "broker" else "rpc": True}
+        return {"socket": False, "control": False, "artifacts": role == "worker",
+                **({"rpc": False, "broker": False} if role == "worker" else {})}
+
+    def _mount(self, name, writable):
+        bind = name in {"control", "artifacts"}
+        source = getattr(self, name) if bind else self.prefix + "-" + name
+        return ["--mount", f"type={'bind' if bind else 'volume'},source={source},target=/{name}"
+                + ("" if bind else ",volume-nocopy") + ("" if writable else ",readonly")]
+
+    def _check(self, role, obj, op):
+        if role == "db":
+            return super()._check(role, obj, op)
+        conf, host = obj["Config"], obj["HostConfig"]
+        ports = {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(self.state["port"])}]} if role == "api" else {}
+        require(obj["Name"] == "/" + self.prefix + "-" + role and obj["Image"] == self._image(role)
+                and conf["User"] == USERS[role] and conf["Labels"].get(OP) == op
+                and conf["Labels"].get(OWNER) == self.owner and host["ReadonlyRootfs"]
+                and not host["Privileged"] and not host.get("CapAdd") and host["CapDrop"] == ["ALL"]
+                and host["NetworkMode"] == ("bridge" if role == "api" else "none")
+                and (host["PortBindings"] or {}) == ports and host["RestartPolicy"]["Name"] == "no"
+                and host["SecurityOpt"] == ["no-new-privileges:true"], "Unexpected FIFO role or exposure.")
+        mounts = {m["Destination"]: m for m in obj["Mounts"] if m["Type"] != "tmpfs"}
+        require(set(mounts) == {"/" + name for name in self._mounts(role)}, "Unexpected FIFO mount.")
+        for name, writable in self._mounts(role).items():
+            m = mounts["/" + name]
+            expected = (m["Type"] == "bind" and Path(m["Source"]) == getattr(self, name)
+                        if name in {"control", "artifacts"} else
+                        m["Type"] == "volume" and m["Name"] == self.prefix + "-" + name)
+            require(expected and m["RW"] == writable, "FIFO role storage mismatch.")
+        return obj
+
+    def _channel(self, kind):
+        name = self.vol(kind, create=True)
+        self.unused(name)
+        self.helper("Prepare private FIFO socket", "0:0", [self._mount(kind, True),
+                    "/bin/sh", "-ec", f"chmod 0750 /{kind} && chown 1000:1000 /{kind}"], chown=True)
+
+    def _start(self, role):
+        require(role in ROLES and self.service(role) is None, "FIFO service already exists.")
+        op = secrets.token_hex(16)
+        args = ["create", "--pull", "never", "--name", self.prefix + "-" + role, "--init",
+                "--label", OWNER + "=" + self.owner, "--label", OP + "=" + op,
+                "--user", USERS[role], "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges:true",
+                "--cpus", "2", "--pids-limit", "128", "--memory", "2g" if role == "simulator" else "640m",
+                "--network", "bridge" if role == "api" else "none",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777," +
+                ("exec,size=512m" if role == "simulator" else "noexec,size=64m")]
+        for name, writable in self._mounts(role).items():
+            args += self._mount(name, writable)
+        if role != "broker":
+            args += ["-e", "VF_FIFO_RELEASE=" + self.release["simulator"]]
+        command = []
+        if role == "broker":
+            args += ["--tmpfs", "/data:rw,noexec,nosuid,nodev,size=16m,mode=1777", "--entrypoint", "valkey-server"]
+            command = ["--port", "0", "--unixsocket", "/broker/valkey", "--unixsocketperm", "770",
+                       "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+        elif role != "simulator":
+            account = "vf_worker" if role == "worker" else ("vf_api" if self.state["compute"] else "vf_history")
+            args += ["--group-add", "70", "-e", f"VERIFORGE_DATABASE_URL=postgresql+psycopg://{account}@/veriforge?host=/socket",
+                     "-e", "VERIFORGE_ARTIFACT_ROOT=/artifacts", "-e", "VF_SESSION_SHA256=" + self.state["session_pin"]]
+            if role == "worker":
+                args += ["--group-add", "1000"]
+                command = ["python", "-m", "veriforge.core.fifo_runtime"]
+            else:
+                args += ["-p", f"127.0.0.1:{self.state['port']}:8000"]
+                command = ["python", "-m", "veriforge.api.execution_workbench"]
+        self.state["services"][role] = {"id": None, "operation": op}
+        self.persist()
+        ident = cli(*args, self._image(role), *command, step="Prepare FIFO " + role)
+        obj = self.service(role)
+        require(obj and obj["Id"] == ident and obj["State"]["Status"] == "created", "Ambiguous role creation.")
+        cli("start", ident, step="Start FIFO " + role)
+
+    def admin(self, operation):
+        commands = {
+            "seed": "from veriforge.core import catalog,database\nwith database.session_factory(database.make_engine()).begin() as s: catalog.seed_catalog(s)",
+            "revoke": "from veriforge.core.fifo_runtime import revoke; revoke()",
+        }
+        self.helper("FIFO " + operation, "70:70", [
+            self._mount("socket", False) + ["-e", "VERIFORGE_DATABASE_URL=postgresql+psycopg://postgres@/veriforge?host=/socket"],
+            "/opt/app-venv/bin/python", "-c", commands[operation]], app=True)
+
+    def probe(self, attempts=1):
+        endpoint = f"http://127.0.0.1:{self.state['port']}"
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        for i in range(attempts):
+            try:
+                with opener.open(endpoint + "/api/runtime/status", timeout=2) as response:
+                    status = json.loads(response.read(8192))
+                require(status["workspace_id"] == self.owner and status["generation"] == self.state["generation"]
+                        and status["release_id"] == self.release["simulator"], "Wrong FIFO service.")
+                require(status["state"] in ("ready", "unpaired"), "Restart FIFO studies to obtain fresh access.")
+                return {"url": endpoint + "/", "state": status["state"], "workspace_id": self.owner,
+                        "generation": self.state["generation"], "release": self.release["head"],
+                        "compute": self.state["compute"]}
+            except (OSError, ValueError):
+                if i + 1 < attempts:
+                    time.sleep(.4)
+        raise Hold("FIFO Workbench unavailable. Stop and check the installed release.")
+
+    def open(self, compute=False):
+        require(self.state["phase"] == "ready", "Complete FIFO setup first.")
+        self.verify_install(compute)
+        if self.state["services"].get("api"):
+            require(self.state["compute"] == compute, "Stop the current session before switching execution mode.")
+            return self.probe()
+        require(not any(k in self.state["services"] for k in ROLES), "Use Stop to settle an earlier session.")
+        self.ensure_db()
+        self.seal()
+        session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
+                       port=choose_port(self.state.get("port", 18005)), pairing_code=f"{secrets.randbelow(100000000):08d}",
+                       compute=compute, expires_at=int(time.time()) + 28740)
+        path = self.control / "session.json"
+        save(path, session)
+        self.persist(generation=session["generation"], port=session["port"], compute=compute,
+                     session_pin=digest(path.read_bytes()))
+        if compute:
+            self.sql("ALTER ROLE vf_api LOGIN; ALTER ROLE vf_worker LOGIN;")
+            self._channel("broker")
+            self._channel("rpc")
+            for role in ("broker", "simulator", "worker"):
+                self._start(role)
+            # A real worker publication must cross the same read-only API mount.
+            for _ in range(60):
+                try:
+                    ready = read(self.artifacts / ".fifo-ready")
+                    if ready["generation"] == session["generation"] and all(
+                            ready[key] for key in ("worker", "queue", "simulator", "export")):
+                        break
+                except (OSError, ValueError, Hold):
+                    pass
+                time.sleep(.5)
+            else:
+                raise Hold("FIFO worker or simulator unavailable. Use Stop, check Docker resources and retry.")
+        self._start("api")
+        result = self.probe(45)
+        if compute:
+            require(cli("exec", self.state["services"]["api"]["id"], "python", "-c",
+                        "from veriforge.core.fifo_runtime import readiness; print(all(readiness().values()))")
+                    == "True", "API cannot read worker handoff. Check storage permissions.")
+        return result
+
+    def seal(self):
+        self.sql(SEAL)
+        require(self.sql("SELECT count(*) FROM pg_stat_activity WHERE usename IN ('vf_api','vf_worker')") == "0",
+                "FIFO writer still connected.")
+        if self.sql(COUNT) != "0":
+            self.admin("revoke")
+        require(self.sql(COUNT) == "0", "Interrupted work still pending.")
+
+    def stop(self, *, cancel=False):
+        if not cancel and self.state.get("compute") and self.state["services"].get("api"):
+            require(self.service("db") and self.sql(COUNT) == "0", "Work is active. Wait or select Cancel and stop.")
+        (self.control / "session.json").unlink(missing_ok=True)
+        for role in ROLES:
+            if role in self.state["services"]:
+                self.stop_role(role)
+        for kind in ("broker", "rpc"):
+            if kind in self.state["volumes"]:
+                self.retire_volume(kind)
+        if self.state["phase"] == "ready" and self.state.get("compute"):
+            self.ensure_db()
+            self.seal()
+        self.persist(compute=False)
+        return super().stop()

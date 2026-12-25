@@ -18,10 +18,11 @@ def git(*args):
     return invoke(["git", *args], step="Verify installed Git inputs")
 
 
-def install(online=False):
+def install(online=False, *, execution=False):
     engine_id = engine()
     head = git("rev-parse", "HEAD").decode().strip()
-    require(not git("status", "--porcelain", "--", *PATHS), "Commit or preserve pending installation edits first.")
+    paths = PATHS + (["scripts/execution"] if execution else [])
+    require(not git("status", "--porcelain", "--", *paths), "Commit or preserve pending installation edits first.")
     print("Preparing the installed release", head[:12], flush=True)
     with tempfile.TemporaryDirectory(prefix="vf-build-") as tmp:
         context = Path(tmp)
@@ -50,15 +51,18 @@ def install(online=False):
         shutil.copytree(web / "dist", context / "web", symlinks=True)
         pins = {"head": head, "files": files(context)}
         save(context / "pins.json", pins)
-        tag = "vf-daily-app:" + head[:16]
+        tag = ("vf-fifo-app:" if execution else "vf-daily-app:") + head[:16]
         cli("build", "--network", "none", "--build-arg", "BASE=" + base, "-t", tag,
             "-f", "infra/app/Dockerfile.daily", ".", cwd=context, limit=300, step="Package installed reader")
-        require(git("rev-parse", "HEAD").decode().strip() == head and not git("status", "--porcelain", "--", *PATHS),
+        require(git("rev-parse", "HEAD").decode().strip() == head and not git("status", "--porcelain", "--", *paths),
                 "Source changed during installation.")
         release = dict(head=head, engine=engine_id, image=image_id(tag), tag=tag, pg=pg_id,
                        fifo_sha256=fifo.FIFO_SHA256,
                        policy=files(context / "infra/app/daily"),
                        compose=digest((ROOT / "compose.daily.yaml").read_bytes()))
+        if execution:
+            from execution.install import publish
+            return publish(context, base, release, online)
         save(HOME / "Installations" / (head + ".json"), release)
         save(HOME / "installed.json", release)
         return {"state": "installed", "release": head, "image": release["image"]}

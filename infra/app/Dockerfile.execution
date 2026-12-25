@@ -1,0 +1,13 @@
+# The simulator identity is independent of the UI build and Git commit metadata.
+ARG BASE
+FROM ${BASE}
+WORKDIR /app
+ENV PATH="/opt/app-venv/bin:${PATH}" PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY src/veriforge/__init__.py src/veriforge/
+COPY src/veriforge/contracts src/veriforge/contracts
+COPY src/veriforge/rtl src/veriforge/rtl
+COPY src/veriforge/core/__init__.py src/veriforge/core/fifo_transport.py src/veriforge/core/
+COPY targets/fifo targets/fifo
+ENTRYPOINT []
+USER 1000:1000
+CMD ["python", "-m", "veriforge.core.fifo_transport"]
