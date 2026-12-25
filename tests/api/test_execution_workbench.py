@@ -152,13 +152,17 @@ def test_synthetic_replay_export_and_source_recheck(workspace, db, tmp_path):
     download = client.get(child_path + "/artifacts/" + ref["artifact_id"] + "/download")
     assert download.status_code == 200 and sha256(download.content).hexdigest() == source["stimulus_sha256"]
     assert client.get(child_path + "/samples.csv").content.count(b"\n") == 19
+    assert client.get(child_path + "/exports").json() == {"attempt_id": child, "items": []}
     job = client.post(child_path + "/exports").json()
     assert client.post(child_path + "/exports").json()["id"] == job["id"]
+    assert client.get(child_path + "/exports").json()["items"] == [job]
     assert fifo_execution.execute_export(job["id"], **options) == {"accepted": True}
     export = "/api/exports/" + job["id"]
     raw = client.get(export + "/download")
     assert raw.status_code == 200
     assert client.get(export).json()["sha256"] == sha256(raw.content).hexdigest()
+    assert client.get(child_path + "/exports").json()["items"] == [client.get(export).json()]
+    assert client.get(path + "/exports").json()["items"] == []
     verify = client.post(export + "/verify", headers={"Content-Type": "application/zip"}, content=raw.content)
     assert verify.json()["status"] == "matches_selected_export"
     assert verify.json()["manifest"]["lineage"]["parent_attempt_id"] == parent

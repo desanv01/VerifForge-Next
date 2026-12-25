@@ -11,6 +11,17 @@ from daily.support import HOME, ROOT, Hold, cli, digest, files, image_id, local_
 ROLES = ("api", "worker", "simulator", "broker")
 USERS = {"api": "2:2", "worker": "1:1", "simulator": "1000:1000", "broker": "1000:1000"}
 SEAL = "ALTER ROLE vf_api NOLOGIN; ALTER ROLE vf_worker NOLOGIN;"
+BROKER_COMMAND = ["--port", "0", "--unixsocket", "/broker/valkey", "--unixsocketperm", "770",
+                  "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+
+
+def _bind_matches(source, expected):
+    # Docker Desktop reports direct --mount paths in its Linux VM namespace.
+    folder = local_path(expected)
+    alias = "/run/desktop/mnt/host/" + folder.drive[0].lower() + folder.as_posix()[2:]
+    return folder == expected and (source == alias or Path(source) == folder)
+
+
 COUNT = """SELECT (SELECT count(*) FROM attempts WHERE execution_status IN ('queued','running')) +
                    (SELECT count(*) FROM evidence_exports WHERE status IN ('queued','running'))"""
 
@@ -59,11 +70,27 @@ class FifoRuntime(Runtime):
                 and host["NetworkMode"] == ("bridge" if role == "api" else "none")
                 and (host["PortBindings"] or {}) == ports and host["RestartPolicy"]["Name"] == "no"
                 and host["SecurityOpt"] == ["no-new-privileges:true"], "Unexpected FIFO role or exposure.")
+        commands = {"api": ["python", "-m", "veriforge.api.execution_workbench"],
+                    "worker": ["python", "-m", "veriforge.core.fifo_runtime"],
+                    "simulator": ["python", "-m", "veriforge.core.fifo_transport"], "broker": BROKER_COMMAND}
+        groups = {"api": ["70"], "worker": ["70", "1000"]}
+        temp = {"/tmp": "rw,nosuid,nodev,mode=1777," + ("exec,size=512m" if role == "simulator" else "noexec,size=64m")}
+        if role == "broker":
+            temp["/data"] = "rw,noexec,nosuid,nodev,size=16m,mode=1777"
+        require(conf["Cmd"] == commands[role] and (conf.get("Entrypoint") or []) ==
+                (["valkey-server"] if role == "broker" else []) and (host.get("GroupAdd") or []) == groups.get(role, [])
+                and host["PidsLimit"] == 128 and host["NanoCpus"] == 2_000_000_000 and host["Tmpfs"] == temp
+                and host["Memory"] == (2048 if role == "simulator" else 640) * 1024**2 and host["Init"]
+                and not host.get("Devices") and not host.get("DeviceRequests"), "Unexpected service command or limits.")
+        if role != "broker":
+            require("VF_FIFO_RELEASE=" + self.release["simulator"] in conf["Env"], "Wrong FIFO release.")
+        if role in ("api", "worker"):
+            require("VF_SESSION_SHA256=" + self.state["session_pin"] in conf["Env"], "Wrong FIFO generation.")
         mounts = {m["Destination"]: m for m in obj["Mounts"] if m["Type"] != "tmpfs"}
         require(set(mounts) == {"/" + name for name in self._mounts(role)}, "Unexpected FIFO mount.")
         for name, writable in self._mounts(role).items():
             m = mounts["/" + name]
-            expected = (m["Type"] == "bind" and Path(m["Source"]) == getattr(self, name)
+            expected = (m["Type"] == "bind" and _bind_matches(m["Source"], getattr(self, name))
                         if name in {"control", "artifacts"} else
                         m["Type"] == "volume" and m["Name"] == self.prefix + "-" + name)
             require(expected and m["RW"] == writable, "FIFO role storage mismatch.")
@@ -92,8 +119,7 @@ class FifoRuntime(Runtime):
         command = []
         if role == "broker":
             args += ["--tmpfs", "/data:rw,noexec,nosuid,nodev,size=16m,mode=1777", "--entrypoint", "valkey-server"]
-            command = ["--port", "0", "--unixsocket", "/broker/valkey", "--unixsocketperm", "770",
-                       "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+            command = BROKER_COMMAND
         elif role != "simulator":
             account = "vf_worker" if role == "worker" else ("vf_api" if self.state["compute"] else "vf_history")
             args += ["--group-add", "70", "-e", f"VERIFORGE_DATABASE_URL=postgresql+psycopg://{account}@/veriforge?host=/socket",
@@ -189,8 +215,8 @@ class FifoRuntime(Runtime):
             self.admin("revoke")
         require(self.sql(COUNT) == "0", "Interrupted work still pending.")
 
-    def stop(self, *, cancel=False):
-        if not cancel and self.state.get("compute") and self.state["services"].get("api"):
+    def drain(self):
+        if self.state.get("compute") and self.state["services"].get("api"):
             # Mutating transactions hold a shared lock while admitting work.
             fence = self.control / "drain"
             fence.touch()
@@ -201,6 +227,21 @@ class FifoRuntime(Runtime):
             except BaseException:
                 fence.unlink(missing_ok=True)
                 raise
+
+    def restart_api(self):
+        require(self.state["services"].get("api"), "Open this workspace before restarting its API.")
+        self.drain()
+        # The old process and its pairing proofs must be gone before reopening
+        # admission. Keep the existing deadline and the same worker generation.
+        self.stop_role("api")
+        self._start("api")
+        result = self.probe(45)
+        (self.control / "drain").unlink(missing_ok=True)
+        return result
+
+    def stop(self, *, cancel=False):
+        if not cancel:
+            self.drain()
         (self.control / "session.json").unlink(missing_ok=True)
         for role in ROLES:
             if role in self.state["services"]:

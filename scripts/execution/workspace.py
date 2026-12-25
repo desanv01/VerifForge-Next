@@ -183,11 +183,6 @@ def run(args):
             ws.persist(previous=ws.state["release"], release=release)
             return {"state": "selected", "release": release["head"]}
         if action == "restart-api":
-            require(ws.state["services"].get("api") and ws.sql(
-                "SELECT count(*) FROM attempts WHERE execution_status IN ('queued','running')") == "0",
-                "Restart requires an idle API.")
-            ws.stop_role("api")
-            ws._start("api")
-            return ws.probe(45)
+            return ws.restart_api()
         require(action in {"history", "enable"}, "Unknown FIFO action.")
         return ws.open(compute=action == "enable")

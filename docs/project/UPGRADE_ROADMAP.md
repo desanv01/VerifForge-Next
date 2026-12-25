@@ -1,5 +1,9 @@
 # VerifForge Next upgrade roadmap
 
+## Live FIFO studies
+
+[Group 05](https://github.com/desanv01/VerifForge-Next/pull/93) adds an [execution workspace](FIFO_STUDIES.md) beside the recorded reader. It supports one depth-four, eight-bit FIFO configuration, two reviewed variants, editable stimulus up to 100 cycles, an independent oracle, exact replay, sampled timing, VCD retrieval and selected-attempt ZIP verification. The database and artifact directory persist across Stop and Open. History works without the queue and simulator. Arithmetic repair, AXI-Lite and wider data recovery have separate acceptance criteria.
+
 ## Recorded investigation Workbench
 
 [Group 04](https://github.com/desanv01/VerifForge-Next/pull/92) brings project navigation, saved views, search, firmware comparison, binary inspection and an optional historical FIFO recording to the [daily reader](DAILY_WORKBENCH.md). The [design guide](../design/DESIGN.md) describes shared interactions and domain boundaries. The existing SQL cohort and four firmware cases retain their own identities. Enrolling FIFO does not create a live campaign. Fresh execution, independently checked replay, ZIP retrieval and broader historical adoption remain separate.

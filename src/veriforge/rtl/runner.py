@@ -55,7 +55,9 @@ def strict_json(raw: bytes):
 def stimulus_for(experiment, raw=None):
     expanded = oracle.expand(experiment)
     if raw is None:
-        raw = encoded(expanded)
+        # Generated input is trusted by construction. A small artifact budget
+        # is a resource outcome, not evidence of a substituted replay file.
+        return encoded(expanded), expanded
     if (type(raw) is not bytes or len(raw) > experiment.budget.max_artifact_bytes
             or encoded(strict_json(raw)) != encoded(expanded)):
         raise ValueError("stored stimulus differs from typed experiment")
@@ -152,6 +154,10 @@ def _bounded(command, directory, env, seconds, cancel_event, byte_limit):
     return process.returncode, reason
 
 
+class _InitialBudgetExceeded(Exception):
+    """Input alone exceeds the evidence budget before compilation."""
+
+
 def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=None,
                    stimulus_bytes: bytes | None = None, release: str | None = None) -> AttemptResult:
     experiment = Experiment.model_validate(experiment.model_dump() if isinstance(experiment, Experiment) else experiment)
@@ -167,6 +173,8 @@ def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=Non
     status, verdict, cycles = "completed", "unsupported", 0
     scratch = None
     try:
+        if len(raw) + (output / "experiment.json").stat().st_size > experiment.budget.max_artifact_bytes:
+            raise _InitialBudgetExceeded
         if experiment.fixture_id not in FIXTURES:
             raise NotImplementedError("fixture is typed but not installed in this milestone")
         if platform.system() != "Linux" or shutil.which("verilator") is None:
@@ -219,6 +227,8 @@ def run_experiment(experiment: Experiment, output_dir: Path, *, cancel_event=Non
             trace, signature = check_observations(experiment, stimulus, observed, identity)
             cycles = len(observed)
             verdict = "design_mismatch" if signature else "pass_within_scope"
+    except _InitialBudgetExceeded:
+        verdict = "resource_limit"
     except (NotImplementedError, importlib.metadata.PackageNotFoundError) as exc:
         uncertainties.append(str(exc))
     except (OSError, subprocess.SubprocessError, ValueError) as exc:

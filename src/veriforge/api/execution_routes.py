@@ -275,10 +275,16 @@ def router(sessions, access, root):
     @api.get("/attempts/{attempt_id}/exports")
     def exports(attempt_id: str):
         with sessions() as session:
-            fifo.attempt(session, attempt_id)
+            _, row = fifo.attempt(session, attempt_id)
+            # Export jobs have no creation timestamp. The committed admission
+            # sequence orders requests even before a worker has claimed them.
+            sequence = select(RunEvent.sequence).where(
+                RunEvent.campaign_id == row.id, RunEvent.kind == "fifo.export.requested",
+                RunEvent.payload["export_id"].as_string() == EvidenceExport.id,
+            ).scalar_subquery()
             rows = session.scalars(select(EvidenceExport).where(
                 EvidenceExport.owner == "local", EvidenceExport.attempt_id == attempt_id,
-            ).order_by(EvidenceExport.created_at.desc(), EvidenceExport.id.desc()))
+            ).order_by(sequence.desc().nullslast(), EvidenceExport.id.desc()))
             return {"attempt_id": attempt_id, "items": [artifacts.export_view(row) for row in rows]}
 
     @api.post("/attempts/{attempt_id}/exports", status_code=202)

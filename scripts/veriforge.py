@@ -133,6 +133,7 @@ def fifo_menu(args):
         print(" 1  Open history only     2  Enable real runs     3  Status")
         print(" 4  Stop when idle        5  Cancel and stop      6  Backup")
         print(" 7  Install FIFO          8  Create workspace     9  Choose folder")
+        print(" A  Restart API           U  Use installed release after backup")
         print(" R  Recover and stop      B  Back to recorded investigations")
         option = input("Choose an action (Enter for history): ").strip().lower() or "1"
         if option == "b":
@@ -141,11 +142,14 @@ def fifo_menu(args):
             item.workspace = Path(input("FIFO folder: ").strip().strip('"') or item.workspace)
             continue
         action = {"1": "history", "2": "enable", "3": "status", "4": "stop", "5": "cancel-stop",
-                  "6": "backup", "7": "install", "8": "create", "r": "recover"}.get(option)
+                  "6": "backup", "7": "install", "8": "create", "r": "recover",
+                  "a": "restart-api", "u": "use-installed"}.get(option)
         if not action:
             continue
         if action == "enable" and input("Allow this local session to run FIFO simulations and exports? [y/N] ").lower() != "y":
             continue
+        if action == "install":
+            item.online = input("Download dependencies instead of using the reviewed local cache? [y/N] ").lower() == "y"
         if action in {"cancel-stop", "recover"} and input("Revoke pending work and stop this workspace? [y/N] ").lower() != "y":
             continue
         item.action = "fifo-" + action
