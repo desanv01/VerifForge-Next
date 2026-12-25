@@ -308,6 +308,9 @@ def execute_export(export_id, *, sessions=None, root=None, fifo_workspace=None, 
             return {"accepted": False}
         row = owned_export(session, export_id)
         attempt_id, lease = row.attempt_id, row.lease
+        if fifo_workspace is not None and not guard():
+            session.rollback()
+            return {"accepted": False}
     destination = None
     staged = None
     files = {}

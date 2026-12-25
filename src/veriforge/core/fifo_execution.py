@@ -206,6 +206,10 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
         claim = service.claim(session, attempt_id)
         if not claim:
             return {"accepted": False}
+        session.flush()
+        if not active(launch):
+            session.rollback()
+            return {"accepted": False}
         lease, _, _ = claim
         campaign_id = row.id
 

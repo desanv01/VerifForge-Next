@@ -21,13 +21,14 @@ def git(*args):
 def install(online=False, *, execution=False):
     engine_id = engine()
     head = git("rev-parse", "HEAD").decode().strip()
-    paths = PATHS + (["scripts/execution"] if execution else [])
+    paths = PATHS + (["scripts/execution", "infra/rtl/Dockerfile"] if execution else [])
     require(not git("status", "--porcelain", "--", *paths), "Commit or preserve pending installation edits first.")
     print("Preparing the installed release", head[:12], flush=True)
     with tempfile.TemporaryDirectory(prefix="vf-build-") as tmp:
         context = Path(tmp)
         # Extract Git blobs in canonical form. Never send a checkout or private packet to Docker.
-        payload = git("-c", "core.autocrlf=false", "archive", head, *SOURCES)
+        sources = SOURCES + (["infra/rtl/Dockerfile"] if execution else [])
+        payload = git("-c", "core.autocrlf=false", "archive", head, *sources)
         with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
             require(all(i.isdir() or i.isfile() for i in archive), "Unsupported build input link.")
             archive.extractall(context, filter="data")
@@ -62,7 +63,7 @@ def install(online=False, *, execution=False):
                        compose=digest((ROOT / "compose.daily.yaml").read_bytes()))
         if execution:
             from execution.install import publish
-            return publish(context, base, release, online)
+            return publish(context, release, online)
         save(HOME / "Installations" / (head + ".json"), release)
         save(HOME / "installed.json", release)
         return {"state": "installed", "release": head, "image": release["image"]}

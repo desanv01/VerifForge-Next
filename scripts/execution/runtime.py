@@ -151,6 +151,7 @@ class FifoRuntime(Runtime):
                        port=choose_port(self.state.get("port", 18005)), pairing_code=f"{secrets.randbelow(100000000):08d}",
                        compute=compute, expires_at=int(time.time()) + 28740)
         path = self.control / "session.json"
+        (self.control / "drain").unlink(missing_ok=True)
         save(path, session)
         self.persist(generation=session["generation"], port=session["port"], compute=compute,
                      session_pin=digest(path.read_bytes()))
@@ -190,7 +191,16 @@ class FifoRuntime(Runtime):
 
     def stop(self, *, cancel=False):
         if not cancel and self.state.get("compute") and self.state["services"].get("api"):
-            require(self.service("db") and self.sql(COUNT) == "0", "Work is active. Wait or select Cancel and stop.")
+            # Mutating transactions hold a shared lock while admitting work.
+            fence = self.control / "drain"
+            fence.touch()
+            try:
+                require(self.service("db") and self.sql(
+                    "BEGIN; SET LOCAL lock_timeout='5s'; SELECT pg_advisory_xact_lock(50505); "
+                    + COUNT + "; COMMIT;") == "0", "Work is active. Wait or select Cancel and stop.")
+            except BaseException:
+                fence.unlink(missing_ok=True)
+                raise
         (self.control / "session.json").unlink(missing_ok=True)
         for role in ROLES:
             if role in self.state["services"]:

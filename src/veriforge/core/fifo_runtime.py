@@ -19,6 +19,7 @@ HEALTH = Path("/artifacts/.fifo-ready")
 QUEUE = "vf-live-fifo"
 TARGET = "veriforge.core.fifo_runtime.deliver"
 TIMEOUT = {"attempt": 165, "export": 60}
+_worker_deadline = None
 
 
 def current():
@@ -27,7 +28,8 @@ def current():
         raw = CONTROL.read_bytes()
         session = json.loads(raw)
         if (hashlib.sha256(raw).hexdigest() == os.environ["VF_SESSION_SHA256"]
-                and time.time() < session["expires_at"]):
+                and time.time() < session["expires_at"]
+                and (_worker_deadline is None or time.monotonic() < _worker_deadline)):
             return session
     except (OSError, KeyError, TypeError, ValueError):
         pass
@@ -128,6 +130,7 @@ def revoke():
 
 
 def work():
+    global _worker_deadline
     from redis import Redis
     from rq import Queue, SimpleWorker
     from rq.serializers import JSONSerializer
@@ -143,6 +146,7 @@ def work():
 
     if not enabled():
         raise RuntimeError("No execution grant")
+    _worker_deadline = time.monotonic() + min(28800, current()["expires_at"] - time.time())
     connection = Redis(unix_socket_path="/broker/valkey", socket_connect_timeout=3)
     queue = Queue(QUEUE, connection=connection, serializer=JSONSerializer)
     worker = FifoWorker([queue], connection=connection, serializer=JSONSerializer, worker_ttl=180)
@@ -158,4 +162,6 @@ def work():
 
 
 if __name__ == "__main__":
-    work()
+    # RQ resolves jobs by import name. Keep the monotonic grant in that module.
+    from veriforge.core import fifo_runtime
+    fifo_runtime.work()

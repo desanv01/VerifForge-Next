@@ -6,10 +6,10 @@ import re
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
-from veriforge.core import artifacts, fifo_evidence as evidence, fifo_execution as fifo, service
+from veriforge.core import artifacts, fifo_evidence as evidence, fifo_execution as fifo, fifo_runtime, service
 from veriforge.core.database import (
     Attempt, AttemptExperiment, Campaign, Contract, EvidenceExport, Finding, Project, ReplayLink, RunEvent,
 )
@@ -52,16 +52,24 @@ def _detail(session, row, root, access):
     if not saved or saved["inputs"]["identity"] != view["identity"] or len(view["attempts"]) > 1:
         raise service.Conflict("No matching FIFO study receipt.")
     receipt = fifo.event(session, row, "fifo.published")
+    unavailable = bool(row.verdict in fifo.DESIGN and not receipt)
     reason = "Replay requires a completed, independently checked design."
     if receipt:
         try:
             fifo.checked(session, view["attempts"][0]["id"], root=root, release=access.release)
         except service.Conflict:
-            reason = "Saved evidence or installed simulator differs. Check files or create a new run."
+            try:
+                fifo.checked(session, view["attempts"][0]["id"], root=root)
+            except service.Conflict:
+                unavailable = True
+                reason = "The saved verdict remains in history. Evidence is missing or changed."
+            else:
+                reason = "Installed simulator changed. Review the previous release or create a new run."
         else:
             caps, message = access.capabilities()
             reason = None if caps["simulation"] == "ready" else message
     return {**preview, **view, **saved["inputs"], "release_id": saved["release_id"],
+            "evidence_unavailable": unavailable,
             "comparison": receipt["comparison"] if receipt else None,
             "replay_ready": reason is None, "replay_reason": reason}
 
@@ -93,6 +101,10 @@ def router(sessions, access, root):
         for retry in range(2):
             try:
                 with sessions.begin() as session:
+                    if session.get_bind().dialect.name == "postgresql":
+                        session.execute(text("SELECT pg_advisory_xact_lock_shared(50505)"))
+                        if fifo_runtime.CONTROL.with_name("drain").exists():
+                            raise service.Conflict("The launcher is checking for active work.")
                     permitted(request)
                     response = change(session, key)
                     session.flush()

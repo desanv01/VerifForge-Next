@@ -168,6 +168,13 @@ def run(args):
             saved, _ = snapshot_info(Path(ws.state.get("last_snapshot") or "."))
             require(saved["id"] == ws.owner and saved["artifacts"] == files(ws.artifacts),
                     "A current verified backup is required.")
+            ws.verify_install()
+            ws.ensure_db()
+            try:
+                require(_census(ws, fifo_studies=True) == saved["census"],
+                        "Saved studies changed. Create a fresh FIFO backup.")
+            finally:
+                ws.stop()
             release = read(ACTIVE) if action == "use-installed" else ws.state.get("previous")
             require(release and release["engine"] == engine_id and release["pg"] == ws.release["pg"]
                     and release["policy"] == ws.release["policy"], "Release needs a separate migration.")
