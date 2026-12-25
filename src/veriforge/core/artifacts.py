@@ -125,33 +125,17 @@ def attempt_snapshot(session, attempt_id: str, *, root=None, checked_required=Fa
         raise service.Conflict("Evidence is unavailable, unsafe, changed, or exceeds bounds") from error
 
 
-def artifact_list(session, attempt_id, *, root=None, fifo=False):
-    if fifo:
-        from .fifo_evidence import snapshot
-        _, experiment, result, *_ = snapshot(session, attempt_id, root=root)
-    else:
-        _, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root)
+def artifact_list(session, attempt_id, *, root=None):
+    _, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root)
     portable = experiment_adapter(experiment).portable_artifacts
-    if fifo:
-        portable = (*portable, "dump.vcd")
     return {"items": [{**ref.model_dump(mode="json"), "downloadable": result.identity is not None and ref.path in portable} for ref in result.artifacts]}
 
 
-def artifact_download(session, attempt_id, artifact_id, *, root=None, fifo=False):
-    if fifo:
-        from .fifo_evidence import snapshot
-        directory, experiment, result, *_ = snapshot(session, attempt_id, root=root)
-    else:
-        directory, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root, checked_required=True)
+def artifact_download(session, attempt_id, artifact_id, *, root=None):
+    directory, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root, checked_required=True)
     ref = next((item for item in result.artifacts if item.artifact_id == artifact_id), None)
     if ref is None:
         raise service.NotFound(artifact_id)
-    if fifo and ref.path == "dump.vcd":
-        try:
-            return snapshot_bytes(contained(directory, ref.path), LIMITS.max_bytes,
-                                  sha256=ref.sha256, size=ref.size_bytes), ref
-        except (ValueError, OSError) as error:
-            raise service.Conflict("Waveform missing or changed") from error
     if ref.path not in experiment_adapter(experiment).portable_artifacts:
         raise service.NotFound(artifact_id)
     from veriforge.evidence import portable_artifact_bytes

@@ -1,26 +1,31 @@
 """Admission and independent readback for the installed FIFO studies profile."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
+from dataclasses import dataclass
 from io import StringIO
 from itertools import zip_longest
+import os
 from pathlib import Path
 import re
+import stat
 from uuid import UUID
 
 from veriforge.adapters import get_adapter
 from veriforge.contracts import AttemptResult, Experiment
-from veriforge.evidence.workflow import fifo_archive, read_fifo_archive
+from veriforge.evidence.workflow import _screen_content, fifo_archive, read_fifo_archive
 from veriforge.rtl import oracle
 from veriforge.rtl.runner import (
     OUTPUT_FILES, ROOT, check_observations, digest, encoded, harness_identity,
     reviewed_contract, stimulus_for, strict_json,
 )
 from . import artifacts, service
-from .database import Attempt, ReplayLink
+from .database import Campaign, ReplayLink
 from .planner_experiments import resolve_attempt_experiment
 
 FIFO = get_adapter("rtl.fifo.v1")
+DOWNLOADS = frozenset((*FIFO.portable_artifacts, "dump.vcd"))
 MAX_BYTES = 10 * 1024 * 1024
 BUDGET = {"max_cycles": 100, "wall_time_seconds": 120.0, "max_artifact_bytes": MAX_BYTES}
 TOOL_NAMES = ("verilator", "cocotb", "python", "gcc", "make")
@@ -103,9 +108,50 @@ def _checked(experiment, files, environment, *, release=None):
             "raw_plan_sha256": digest(files["experiment.json"])}, outcome
 
 
+@contextmanager
+def _inventory(directory):
+    """Pin the installed attempt directory once. Every permitted name is a fixed leaf."""
+    artifacts.no_links(directory)
+    if os.name != "posix":
+        if set(os.listdir(directory)) != OUTPUT_FILES:
+            raise ValueError("Unexpected FIFO inventory")
+        yield None
+        return
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if set(os.listdir(fd)) != OUTPUT_FILES:
+            raise ValueError("Unexpected FIFO inventory")
+        yield fd
+        artifacts.no_links(directory)
+        if not os.path.samestat(os.fstat(fd), directory.lstat()) or set(os.listdir(fd)) != OUTPUT_FILES:
+            raise ValueError("FIFO directory changed during read")
+    finally:
+        os.close(fd)
+
+
+def _leaf(directory, directory_fd, name, size):
+    if name not in OUTPUT_FILES or not 0 <= size <= MAX_BYTES:
+        raise ValueError("Invalid FIFO file")
+    if directory_fd is None:
+        path = artifacts.contained(directory, name)
+        if path.stat().st_nlink != 1:
+            raise ValueError("Hard-linked FIFO evidence")
+        return artifacts.snapshot_bytes(path, size, size=size)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory_fd), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or opened.st_size != size:
+            raise ValueError("Unsafe or incomplete FIFO file")
+        raw = stream.read(size + 1)
+        current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if (not os.path.samestat(opened, current) or current.st_nlink != 1
+                or current.st_size != size or len(raw) != size):
+            raise ValueError("FIFO file changed during read")
+        return raw
+
+
 def _verified_files(directory, experiment, result, *, stimulus_bytes=None, release=None):
     directory = Path(directory).absolute()
-    artifacts.no_links(directory)
     experiment = validate_plan(experiment)
     result = AttemptResult.model_validate(result)
     refs = result.artifacts
@@ -118,20 +164,19 @@ def _verified_files(directory, experiment, result, *, stimulus_bytes=None, relea
             or {ref.path for ref in refs} != OUTPUT_FILES - {"result.json"}
             or len({ref.artifact_id for ref in refs}) != len(refs)
             or result.usage.artifact_bytes != sum(ref.size_bytes for ref in refs)
-            or result.usage.artifact_bytes >= MAX_BYTES
-            or {path.name for path in directory.iterdir()} != OUTPUT_FILES):
+            or result.usage.artifact_bytes >= MAX_BYTES):
         raise ValueError("Incomplete or ambiguous FIFO evidence")
     files = {}
-    for ref in refs:
-        path = artifacts.contained(directory, ref.path)
-        if path.stat().st_nlink != 1:
-            raise ValueError("Hard-linked FIFO evidence")
-        files[ref.path] = artifacts.snapshot_bytes(path, MAX_BYTES, sha256=ref.sha256, size=ref.size_bytes)
-    path = artifacts.contained(directory, "result.json")
-    if (path.stat().st_nlink != 1
-            or artifacts.snapshot_bytes(path, MAX_BYTES - result.usage.artifact_bytes)
-            != result.model_dump_json(indent=2).encode()):
-        raise ValueError("FIFO result differs from the original runner record")
+    report = result.model_dump_json(indent=2).encode()
+    with _inventory(directory) as fd:
+        if (len(report) + result.usage.artifact_bytes > MAX_BYTES
+                or _leaf(directory, fd, "result.json", len(report)) != report):
+            raise ValueError("FIFO result differs from the original runner record")
+        for ref in refs:
+            raw = _leaf(directory, fd, ref.path, ref.size_bytes)
+            if digest(raw) != ref.sha256:
+                raise ValueError("FIFO artifact hash differs")
+            files[ref.path] = raw
     environment = strict_json(files["environment.json"])
     facts, outcome = _checked(experiment, files, environment, release=release)
     record = result.model_dump(mode="json")
@@ -157,7 +202,35 @@ def verify_attempt(directory, experiment, result, *, stimulus_bytes=None, releas
         raise ValueError("Invalid FIFO attempt evidence") from error
 
 
-def _snapshot(session, attempt_id, root, release):
+@dataclass(frozen=True)
+class Snapshot:
+    """Only for the current request. Never cache across requests or worker admissions."""
+    experiment: Experiment
+    result: AttemptResult
+    campaign: Campaign
+    files: dict[str, bytes]
+    facts: dict
+    outcome: dict
+    lineage: dict
+
+    def compatible(self, release):
+        environment = self.facts["environment"]
+        return (environment["release"] == release
+                and all(environment[key] == value for key, value in harness_identity().items()))
+
+    def download(self, artifact_id):
+        ref = next((r for r in self.result.artifacts if r.artifact_id == artifact_id), None)
+        if ref is None or ref.path not in DOWNLOADS:
+            raise service.NotFound(artifact_id)
+        raw = self.files[ref.path]
+        try:
+            _screen_content(raw)
+        except ValueError as error:
+            raise service.Conflict("Artifact unsafe for download") from error
+        return raw, ref
+
+
+def snapshot(session, attempt_id, *, root=None, release=None):
     attempt, campaign = artifacts.owned_attempt(session, attempt_id)
     try:
         record = resolve_attempt_experiment(session, attempt)
@@ -180,19 +253,19 @@ def _snapshot(session, attempt_id, root, release):
         files, facts, outcome = _verified_files(directory, experiment, result, release=release)
         lineage = dict(experiment_record_id=record.id, parent_attempt_id=link.source_attempt_id if link else None,
                        runner_attempt_id=result.attempt_id, attempt_id=attempt.id, campaign_id=campaign.id)
-        return directory, experiment, result, campaign, files, facts, outcome, lineage
+        return Snapshot(experiment, result, campaign, files, facts, outcome, lineage)
     except (TypeError, ValueError, OSError, KeyError) as error:
         raise service.Conflict("Checked FIFO evidence unavailable or inconsistent") from error
 
 
-def snapshot(session, attempt_id, *, root=None, release=None):
-    directory, experiment, result, campaign, files, facts, _, _ = _snapshot(session, attempt_id, root, release)
-    return directory, experiment, result, campaign, files["stimulus.json"], facts
-
-
 def compare(session, first_id, second_id, *, root=None):
-    _, _, a, _, files_a, left, _, ids_a = _snapshot(session, first_id, root, None)
-    _, _, b, _, files_b, right, _, ids_b = _snapshot(session, second_id, root, None)
+    return compare_snapshots(snapshot(session, first_id, root=root), snapshot(session, second_id, root=root))
+
+
+def compare_snapshots(source: Snapshot, target: Snapshot):
+    a, files_a, left, ids_a = source.result, source.files, source.facts, source.lineage
+    b, files_b, right, ids_b = target.result, target.files, target.facts, target.lineage
+    first_id, second_id = ids_a["attempt_id"], ids_b["attempt_id"]
     first = next((i for i, (x, y) in enumerate(zip_longest(a.trace, b.trace)) if x != y), None)
     env_a, env_b = left["environment"], right["environment"]
     same = {"same_stimulus": files_a["stimulus.json"] == files_b["stimulus.json"], "same_trace": first is None,
@@ -218,8 +291,8 @@ def compare(session, first_id, second_id, *, root=None):
             "exact_replay": exact, "reproduced": reproduced, "status": status}
 
 
-def sample_csv(session, attempt_id, *, root=None):
-    _, _, result, _, raw, _ = snapshot(session, attempt_id, root=root)
+def sample_csv(study: Snapshot):
+    result, raw = study.result, study.files["stimulus.json"]
     output = StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(("cycle", "operation_index", "reset", "write", "read", "value",
@@ -271,7 +344,9 @@ def _portable(experiment, files, facts, outcome, ids):
 def build_zip(session, job, workspace_id, *, root=None):
     """Only the lease owner may publish the returned bounded byte string."""
     from .fifo_execution import event
-    _, experiment, result, campaign, files, facts, outcome, ids = _snapshot(session, job.attempt_id, root, None)
+    study = snapshot(session, job.attempt_id, root=root)
+    experiment, result, campaign = study.experiment, study.result, study.campaign
+    files, facts, outcome, ids = study.files, study.facts, study.outcome, study.lineage.copy()
     receipt = event(session, campaign, "fifo.published")
     if (not receipt or any(receipt[key] != ids[key] for key in
                            ("attempt_id", "experiment_record_id", "runner_attempt_id"))
@@ -280,7 +355,7 @@ def build_zip(session, job, workspace_id, *, root=None):
             or receipt["release_id"] != facts["environment"]["release"]):
         raise ValueError("FIFO publication changed")
     if ids["parent_attempt_id"]:
-        comparison = compare(session, ids["parent_attempt_id"], job.attempt_id, root=root)
+        comparison = compare_snapshots(snapshot(session, ids["parent_attempt_id"], root=root), study)
         if encoded(receipt["comparison"]) != encoded(comparison):
             raise ValueError("Replay publication changed")
     ids.update(export_id=job.id, workspace_id=workspace_id)

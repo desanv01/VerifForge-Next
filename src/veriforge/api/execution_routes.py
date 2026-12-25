@@ -56,18 +56,16 @@ def _detail(session, row, root, access):
     reason = "Replay requires a completed, independently checked design."
     if receipt:
         try:
-            fifo.checked(session, view["attempts"][0]["id"], root=root, release=access.release)
+            study, receipt = fifo.published(session, view["attempts"][0]["id"], root=root)
         except service.Conflict:
-            try:
-                fifo.checked(session, view["attempts"][0]["id"], root=root)
-            except service.Conflict:
-                unavailable = True
-                reason = "The saved verdict remains in history. Evidence is missing or changed."
+            unavailable = True
+            reason = "The saved verdict remains in history. Evidence is missing or changed."
+        else:
+            if study.compatible(access.release):
+                caps, message = access.capabilities()
+                reason = None if caps["simulation"] == "ready" else message
             else:
                 reason = "Installed simulator changed. Review the previous release or create a new run."
-        else:
-            caps, message = access.capabilities()
-            reason = None if caps["simulation"] == "ready" else message
     return {**preview, **view, **saved["inputs"], "release_id": saved["release_id"],
             "evidence_unavailable": unavailable,
             "comparison": receipt["comparison"] if receipt else None,
@@ -248,28 +246,30 @@ def router(sessions, access, root):
     @api.get("/attempts/{first_id}/compare/{second_id}")
     def compare(first_id: str, second_id: str):
         with sessions() as session:
-            fifo.checked(session, first_id, root=root)
-            fifo.checked(session, second_id, root=root)
-            return evidence.compare(session, first_id, second_id, root=root)
+            first, _ = fifo.published(session, first_id, root=root)
+            second = first if first_id == second_id else fifo.published(session, second_id, root=root)[0]
+            return evidence.compare_snapshots(first, second)
 
     @api.get("/attempts/{attempt_id}/artifacts")
     def files(attempt_id: str):
         with sessions() as session:
-            fifo.checked(session, attempt_id, root=root)
-            return {"attempt_id": attempt_id, **artifacts.artifact_list(session, attempt_id, root=root, fifo=True)}
+            study, _ = fifo.published(session, attempt_id, root=root)
+            return {"attempt_id": attempt_id, "items": [
+                {**ref.model_dump(mode="json"), "downloadable": ref.path in evidence.DOWNLOADS}
+                for ref in study.result.artifacts]}
 
     @api.get("/attempts/{attempt_id}/artifacts/{artifact_id}/download")
     def download(attempt_id: str, artifact_id: str):
         with sessions() as session:
-            fifo.checked(session, attempt_id, root=root)
-            raw, ref = artifacts.artifact_download(session, attempt_id, artifact_id, root=root, fifo=True)
+            study, _ = fifo.published(session, attempt_id, root=root)
+            raw, ref = study.download(artifact_id)
             return _binary(raw, ref.path, "application/octet-stream")
 
     @api.get("/attempts/{attempt_id}/samples.csv")
     def samples(attempt_id: str):
         with sessions() as session:
-            fifo.checked(session, attempt_id, root=root)
-            data = evidence.sample_csv(session, attempt_id, root=root)
+            study, _ = fifo.published(session, attempt_id, root=root)
+            data = evidence.sample_csv(study)
             return _binary(data, f"fifo-{attempt_id}.csv", "text/csv")
 
     @api.get("/attempts/{attempt_id}/exports")

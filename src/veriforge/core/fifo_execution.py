@@ -86,21 +86,25 @@ def draft(session, row):
         })
 
 
-def checked(session, key, *, root=None, release=None):
+def published(session, key, *, root=None, release=None):
     """Re-open the selected publication, including the raw result and its DB association."""
     row, parent = attempt(session, key)
     receipt = event(session, parent, "fifo.published")
     if not receipt or row.verdict not in DESIGN:
         raise service.Conflict("No checked FIFO evidence for this attempt")
-    directory, experiment, result, _, raw, verified = evidence.snapshot(
-        session, key, root=root, release=release)
-    if (receipt["attempt_id"] != key or receipt["runner_attempt_id"] != result.attempt_id
+    study = evidence.snapshot(session, key, root=root, release=release)
+    if (receipt["attempt_id"] != key or receipt["runner_attempt_id"] != study.result.attempt_id
             or receipt["result_sha256"] != service.digest(row.result)
-            or receipt["verified_sha256"] != service.digest(verified)
-            or receipt["experiment_record_id"] != resolve_attempt_experiment(session, row).id
-            or release is not None and receipt["release_id"] != release):
+            or receipt["verified_sha256"] != service.digest(study.facts)
+            or receipt["experiment_record_id"] != study.lineage["experiment_record_id"]
+            or receipt["release_id"] != study.facts["environment"]["release"]):
         raise service.Conflict("Saved attempt no longer matches its publication")
-    return experiment, raw, verified, receipt
+    return study, receipt
+
+
+def checked(session, key, *, root=None, release=None):
+    study, receipt = published(session, key, root=root, release=release)
+    return study.experiment, study.files["stimulus.json"], study.facts, receipt
 
 
 def _parent(session, key, experiment, *, root):

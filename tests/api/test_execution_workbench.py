@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from veriforge.api.execution_workbench import create_app
-from veriforge.core import fifo_execution, fifo_runtime
+from veriforge.core import fifo_evidence, fifo_execution, fifo_runtime
 from veriforge.core.database import Dispatch
 from veriforge.rtl import oracle, runner
 
@@ -130,6 +130,13 @@ def _synthetic(experiment, output, *, cancel_event, stimulus_bytes):
 
 def test_synthetic_replay_export_and_source_recheck(workspace, db, tmp_path):
     client, body, _, _ = workspace
+
+    def checked_get(url, *attempts):
+        with patch.object(fifo_evidence, "_verified_files", wraps=fifo_evidence._verified_files) as verify:
+            response = client.get(url)
+        assert sorted(call.args[0].name for call in verify.call_args_list) == sorted(attempts)
+        return response
+
     options = dict(sessions=db[1], root=tmp_path)
     draft = client.post("/api/campaigns", json=body).json()
     parent = client.post(f"/api/campaigns/{draft['id']}/start").json()["attempts"][0]["id"]
@@ -147,11 +154,13 @@ def test_synthetic_replay_export_and_source_recheck(workspace, db, tmp_path):
     child_path = f"/api/attempts/{child}"
     assert client.get(child_path).json()["comparison"]["status"] == "defect_reproduced"
     assert client.get(path).json() == source
-    files = client.get(child_path + "/artifacts").json()["items"]
+    comparison = checked_get(path + "/compare/" + child, parent, child)
+    assert comparison.json()["status"] == "defect_reproduced"
+    files = checked_get(child_path + "/artifacts", child).json()["items"]
     ref = next(r for r in files if r["path"] == "stimulus.json")
-    download = client.get(child_path + "/artifacts/" + ref["artifact_id"] + "/download")
+    download = checked_get(child_path + "/artifacts/" + ref["artifact_id"] + "/download", child)
     assert download.status_code == 200 and sha256(download.content).hexdigest() == source["stimulus_sha256"]
-    assert client.get(child_path + "/samples.csv").content.count(b"\n") == 19
+    assert checked_get(child_path + "/samples.csv", child).content.count(b"\n") == 19
     assert client.get(child_path + "/exports").json() == {"attempt_id": child, "items": []}
     job = client.post(child_path + "/exports").json()
     assert client.post(child_path + "/exports").json()["id"] == job["id"]
@@ -167,6 +176,20 @@ def test_synthetic_replay_export_and_source_recheck(workspace, db, tmp_path):
     assert verify.json()["status"] == "matches_selected_export"
     assert verify.json()["manifest"]["lineage"]["parent_attempt_id"] == parent
     assert not fifo_execution.execute_export(job["id"], **options)["accepted"]
+
+    wave = next(r for r in files if r["path"] == "dump.vcd")
+    wave_url = child_path + "/artifacts/" + wave["artifact_id"] + "/download"
+    original = checked_get(wave_url, child)
+    assert original.status_code == 200 and original.content == b"synthetic"
+    saved = tmp_path / child / "dump.vcd"
+    saved.write_bytes(b"Synthetic")
+    assert checked_get(wave_url, child).status_code == 409
+    replacement = tmp_path / "replacement.vcd"
+    replacement.write_bytes(original.content)
+    saved.unlink()
+    saved.hardlink_to(replacement)
+    assert checked_get(wave_url, child).status_code == 409
+
     child2 = client.post(path + "/replay", headers={"Idempotency-Key": "new"}).json()["attempts"][0]["id"]
     (tmp_path / parent / "stimulus.json").write_bytes(b"[]")
     assert client.post(path + "/replay", headers={"Idempotency-Key": "again"}).status_code == 409
