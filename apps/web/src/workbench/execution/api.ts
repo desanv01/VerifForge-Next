@@ -1,0 +1,186 @@
+import { parseInvestigationJson } from '../../engineeringInvestigationApi'
+import { checkCampaign, checkPreview, checkSummary, digest, requireMatch, validID } from './model'
+import type { BlobRef, Campaign, Comparison, Events, Preview, Project, Scope, Summary } from './model'
+
+const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="veriforge-' + name + '"]')?.content
+const proofKey = () => 'veriforge.fifo.' + JSON.stringify([meta('workspace'),meta('generation')])
+let memory: { key: string; value: string } | undefined
+function proof() {
+  if (memory?.key === proofKey()) return memory.value
+  try { return sessionStorage.getItem(proofKey()) } catch { return null }
+}
+
+export function preference<T>(key: string, fallback: T, valid: (value: T) => boolean): T {
+  try {
+    const value = JSON.parse(localStorage.getItem('vf.fifo.1.' + meta('workspace') + '.' + key) ?? 'null')
+    if (value !== null && valid(value)) return value
+  } catch { /* A stored view has no authority over an execution request. */ }
+  return fallback
+}
+export function remember(key: string, value: unknown) {
+  try { localStorage.setItem('vf.fifo.1.' + meta('workspace') + '.' + key, JSON.stringify(value)) } catch { /* Optional. */ }
+}
+
+export async function sha256(data: ArrayBuffer) {
+  const hash = await crypto.subtle.digest('SHA-256', data)
+  return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2,'0')).join('')
+}
+export class RequestError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
+type Options = { body?: object; key?: string; signal?: AbortSignal }
+async function request(path: string, session: AbortSignal, csrf?: string, options: Options = {}) {
+  const { body, key } = options
+  const zip = body instanceof Blob
+  const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(zip ? 30000 : 15000)])
+  const tab = proof()
+  const headers: Record<string,string> = {}
+  if (tab && path !== '/runtime/pair') headers['X-VF-Tab'] = tab
+  if (body) {
+    headers['Content-Type'] = zip ? 'application/zip' : 'application/json'
+    if (csrf) headers['X-CSRF-Token'] = csrf
+    if (key) headers['Idempotency-Key'] = key
+  }
+  const response = await fetch('/api' + path, {
+    method: body ? 'POST' : 'GET', body: zip ? body : body && JSON.stringify(body), headers,
+    redirect: 'error', credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'same-origin', signal,
+  })
+  if (!response.ok) {
+    const message = response.status === 404 ? 'This saved record is unavailable. No other attempt was opened.'
+      : response.status === 409 ? 'The request conflicts with the current workspace state. Refresh before continuing.'
+        : response.status === 422 ? 'The workspace rejected this input. Check the plan and budget.'
+          : response.status === 429 ? 'Pairing locked. Restart this workspace from the Windows launcher.'
+            : response.status >= 500 ? 'Service unavailable. Check the Windows launcher and reconnect.'
+              : 'Request refused. Check the selected workspace and permissions.'
+    await response.body?.cancel()
+    throw new RequestError(response.status, message)
+  }
+  return response
+}
+
+async function json<T>(response: Response): Promise<T> {
+  requireMatch(response.headers.get('content-type')?.split(';')[0] === 'application/json')
+  const text = await response.text()
+  requireMatch(text.length <= 8 * 1024 * 1024)
+  parseInvestigationJson(text) // Includes duplicate-key and nesting checks.
+  return JSON.parse(text) as T
+}
+
+export async function connect(signal: AbortSignal, code?: string) {
+  const raw = await json<Scope & {tab_proof?: string}>(await request(code ? '/runtime/pair' : '/runtime/status',
+    signal, undefined, { body: code ? { code } : undefined }))
+  signal.throwIfAborted()
+  const { tab_proof, ...s } = raw
+  if (!s.workspace_id || s.workspace_id !== meta('workspace') || !s.generation || s.generation !== meta('generation') ||
+      !s.release_id || s.release_id !== meta('release')) {
+    throw new Error('Workspace or release changed. Reopen FIFO studies from the Windows launcher.')
+  }
+  if (s.state === 'ready') {
+    requireMatch(s.paired && s.csrf_token && s.expires_at * 1000 > Date.now() && s.capabilities?.data === 'ready')
+    if (code) {
+      requireMatch(tab_proof && /^[A-Za-z0-9_-]{43}$/.test(tab_proof))
+      memory = { key: proofKey(), value: tab_proof }
+      try { sessionStorage.setItem(proofKey(),tab_proof) } catch { /* Re-pair on reload. */ }
+    }
+    requireMatch(proof())
+  }
+  return s
+}
+
+export class Client {
+  constructor(private session: Scope, public signal: AbortSignal, private block: () => void) {}
+
+  private async fetch(path: string, options: Options) {
+    this.signal.throwIfAborted()
+    if (this.session.expires_at * 1000 <= Date.now()) {
+      this.block()
+      throw new Error('Access expired.')
+    }
+    try {
+      return await request(path, this.signal, this.session.csrf_token, options)
+    } catch (e) {
+      if (e instanceof RequestError && [401,403].includes(e.status)) this.block()
+      throw e
+    }
+  }
+
+  async read<T>(path: string, options: Options = {}): Promise<T> {
+    const value = await json<T>(await this.fetch(path,options))
+    this.signal.throwIfAborted()
+    options.signal?.throwIfAborted()
+    return value
+  }
+
+  // Retry only on another deliberate action. Keep the operation key if the
+  // acknowledgement was lost. A subsequent confirmed action gets a fresh key.
+  async submit<T>(path: string, body: object, validate: (value: T) => void) {
+    const hash = await sha256(new TextEncoder().encode(JSON.stringify([path,body])).buffer)
+    const keyName = 'vf.request.' + this.session.workspace_id + '.' + hash
+    let key = pending.get(keyName)
+    try { key ??= sessionStorage.getItem(keyName) ?? undefined } catch { /* Optional. */ }
+    if (!key || !/^[0-9a-f-]{36}$/.test(key)) key = crypto.randomUUID()
+    pending.set(keyName,key)
+    try { sessionStorage.setItem(keyName,key) } catch { /* Memory fallback. */ }
+    const value = await this.read<T>(path, { body, key })
+    validate(value)
+    pending.delete(keyName)
+    try { sessionStorage.removeItem(keyName) } catch { /* Memory fallback. */ }
+    return value
+  }
+
+  async projects(signal: AbortSignal) {
+    const { items } = await this.read<{items: Project[]}>('/projects',{signal})
+    requireMatch(items.length === 2 && new Set(items.map(x => x.id)).size === 2)
+    for (const p of items) {
+      requireMatch(p.adapter_id === 'rtl.fifo.v1')
+      checkPreview(p,p.id)
+    }
+    return items.sort((a,b) => a.id.localeCompare(b.id))
+  }
+
+  async list(signal: AbortSignal) {
+    const rows: Summary[] = []
+    let total = 0
+    do {
+      const page = await this.read<{items: Summary[]; total: number}>('/campaigns?offset=' + rows.length + '&limit=50',{signal})
+      total = page.total
+      requireMatch(Number.isSafeInteger(total) && total >= 0 && (page.items.length || rows.length >= total))
+      rows.push(...page.items.map(checkSummary))
+    } while (rows.length < total)
+    requireMatch(new Set(rows.map(x => x.id)).size === rows.length)
+    return rows
+  }
+
+  async campaign(id: string, attempt: string | undefined, signal: AbortSignal) {
+    requireMatch(validID(id))
+    return checkCampaign(await this.read<Campaign>('/campaigns/' + id,{signal}),id,attempt)
+  }
+
+  async events(id: string, signal: AbortSignal) {
+    const data = await this.read<Events>('/campaigns/' + id + '/events?after=0',{signal})
+    requireMatch(data.campaign_id === id && data.items.every((x,i,list) => !i || x.sequence > list[i-1].sequence))
+    return data.items
+  }
+
+  async compare(first: string, second: string, signal: AbortSignal) {
+    requireMatch(validID(first) && validID(second) && first !== second)
+    const c = await this.read<Comparison>('/attempts/' + first + '/compare/' + second,{signal})
+    requireMatch(c.first_id === first && c.second_id === second)
+    return c
+  }
+
+  async binary(path: string, mime: string, expected: BlobRef | null, signal: AbortSignal) {
+    const response = await this.fetch(path,{signal})
+    const h = response.headers, sha = h.get('X-Content-SHA256'), length = h.get('content-length')
+    requireMatch(response.status === 200 && h.get('content-type')?.split(';')[0] === mime &&
+      digest(sha) && length && /^\d+$/.test(length) && Number(length) <= 20 * 1024 * 1024 &&
+      (!expected || (expected.size_bytes === Number(length) && expected.sha256 === sha)))
+    const raw = await response.arrayBuffer()
+    requireMatch(raw.byteLength === Number(length) && await sha256(raw) === sha)
+    this.signal.throwIfAborted()
+    signal.throwIfAborted()
+    return new Blob([raw],{type:mime})
+  }
+}
+const pending = new Map<string,string>()

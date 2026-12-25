@@ -4,9 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { App } from './App'
 import { RecordedWorkbench } from './RecordedWorkbench'
 import './styles.css'
+import { FifoWorkbench } from './workbench/execution/Workbench'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true }, mutations: { retry: false } } })
-const recorded = document.querySelector('meta[name="veriforge-profile"]')?.getAttribute('content') === 'recorded'
+const profile = document.querySelector('meta[name="veriforge-profile"]')?.getAttribute('content')
 ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode>
-  {recorded ? <RecordedWorkbench /> : <QueryClientProvider client={client}><App /></QueryClientProvider>}
+  {profile === 'fifo' ? <FifoWorkbench /> : profile === 'recorded' ? <RecordedWorkbench /> :
+    <QueryClientProvider client={client}><App /></QueryClientProvider>}
 </React.StrictMode>)
