@@ -88,7 +88,7 @@ export function Channels({c,edge,pick,source,transactions}:{c:Detail;edge:number
               aria-label={'Edge '+i+', '+sample(i)+', reset_n '+Number(c.stimulus[i].reset_n)+', '+row.map(x =>
                 x.name+' VALID '+Number(x.valid)+' READY '+Number(x.ready)+' '+x.data+' '+x.detail+(x.transfer ? ' transfer':x.stall ? ' stall':'')).join(', ')}>
               <strong>{second === i && 'B '}{marks.includes(i) && '★ '}{i}{fault === i ? ' !':!c.stimulus[i].reset_n ? ' RST':i >= c.check!.checked_cycles ? ' *':''}</strong>
-              {row.map(x => <span key={x.name} className={fault === i && x.name === 'R' ? 'fx-fault':x.stall ? 'ax-stall':x.transfer ? 'ax-fire':''}>
+              {row.map(x => <span key={x.name} className={fault === i && x.name === 'R' && c.check!.failure?.failure_class === 'axil.read_value' ? 'fx-fault':x.stall ? 'ax-stall':x.transfer ? 'ax-fire':''}>
                 {x.valid && <><b>{x.data}</b><small>{x.transfer ? '◆':'Ⅱ'} {x.detail}</small></>}
               </span>)}
             </button>)}

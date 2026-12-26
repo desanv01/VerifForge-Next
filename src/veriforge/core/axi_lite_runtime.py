@@ -13,6 +13,8 @@ from uuid import UUID
 
 from sqlalchemy import create_engine, select
 
+from veriforge.rtl.runner import strict_json
+
 from . import artifacts, repair_jobs, repair_runtime, service
 from .repair_models import RepairJob
 from .database import Attempt, Campaign, Dispatch, EvidenceExport, database_url, make_engine, now, session_factory
@@ -30,7 +32,7 @@ def current():
     """The launcher's read-only file and independently injected digest must still agree."""
     try:
         raw = CONTROL.read_bytes()
-        session = json.loads(raw)
+        session = strict_json(raw)
         if (isinstance(session, dict) and session.get("profile") == "axi_lite"
                 and hashlib.sha256(raw).hexdigest() == os.environ["VF_SESSION_SHA256"]
                 and type(session["expires_at"]) is int and type(session["compute"]) is bool
@@ -67,7 +69,7 @@ def readiness():
                 return dict(probe[1])
         elif session["compute"] and HEALTH.is_file() and not HEALTH.is_symlink():
             with HEALTH.open("rb") as stream:
-                record = json.loads(stream.read(1024))
+                record = strict_json(stream.read(1024))
             if (record["generation"] == session["generation"] and record["release"] == os.environ["VF_AXI_LITE_RELEASE"]
                     and 0 <= time.time() - record["timestamp"] < 8):
                 return {key: record[key] is True for key in flags}

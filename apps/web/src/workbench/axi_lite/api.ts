@@ -3,7 +3,7 @@ import { compatibleStatus, parseRepairReport, parseRepairStatus } from '../../re
 import type { Client } from '../execution/api'
 import { digest, requireMatch, validID } from '../execution/model'
 import { attempt, cases, checkDetail, checkPreview, checkSummary, checker, contract, corrected, hashText, measured,
-  original, originalWitness, plans, sorted, sourceHash, suite } from './model'
+  original, originalWitness, planDigest, plans, sorted, sourceHash, suite } from './model'
 import type { Detail, Fixture, Preview, Summary } from './model'
 
 export async function projects(api:Client,signal:AbortSignal) {
@@ -41,15 +41,16 @@ export function checkJob(value:unknown,parent:string,id?:string,prior?:Job):Job 
   const j = compatibleStatus(prior ?? null,parseRepairStatus(value,parent,'axi_lite',id,true))
   const {decisions,created_at,updated_at} = value as JobMeta
   requireMatch(validID(j.id) && j.kind === 'candidate' && j.candidate === corrected && j.suite === suite &&
+    Number.isFinite(Date.parse(created_at)) && Number.isFinite(Date.parse(updated_at)) &&
     j.limits.cases === 7 && j.limits.cycles === 204 && j.limits.bytes === 28*1048576 &&
     j.cases.length === 7 && j.cycles === 204 && j.bytes === 28*1048576 && j.limits.seconds === 2100 &&
     j.provenance.origin === 'curated_catalog' && Array.isArray(decisions) && decisions.every(d =>
       ['accept','reject'].includes(d.decision) && j.reportHash && d.report_hash === j.reportHash && Number.isFinite(Date.parse(d.created_at))))
-  const ids = new Set([parent])
+  const ids = new Set([parent,j.id])
   j.cases.forEach((row,i) => {
     requireMatch(row.planHash === plans[i] && row.role === cases[i][0] && row.label === cases[i][1] &&
       row.fixture === (i ? corrected : original) && validID(row.campaign))
-    for (const key of [row.campaign,row.experiment,row.attempt,row.result?.attempt]) if (key) {
+    for (const key of [row.id,row.campaign,row.experiment,row.attempt,row.result?.attempt]) if (key) {
       requireMatch(validID(key) && !ids.has(key))
       ids.add(key)
     }
@@ -60,6 +61,13 @@ export function checkJob(value:unknown,parent:string,id?:string,prior?:Job):Job 
     }
   })
   return {...j,decisions,created_at,updated_at}
+}
+
+export async function verifiedJob(value:unknown,parent:string,id?:string,prior?:Job) {
+  const job = checkJob(value,parent,id,prior)
+  const actual = await Promise.all(job.cases.map(row => planDigest(row.plan)))
+  requireMatch(actual.every((h,i) => h === plans[i]))
+  return job
 }
 
 export type Proposal = {
@@ -107,6 +115,8 @@ export async function checkedReport(api:Client,job:Job,signal:AbortSignal) {
     requireMatch(row.attempt)
     const c = await byAttempt(api,row.attempt,signal)
     requireMatch(measured(c) && c.job_id === job.id && c.original_attempt_id === job.original &&
+      c.attempts[0].result?.attempt_id !== originalResult.attempt_id && c.id !== parent.id &&
+      c.attempts[0].experiment_record_id !== parent.attempts[0].experiment_record_id &&
       c.release_id === parent.release_id && c.ordinal === row.ordinal && c.id === row.campaign && c.attempts[0].experiment_record_id === row.experiment &&
       sorted(c.plan) === sorted(row.plan) && sorted(c.attempts[0].result) === sorted(row.checkedResult))
     checked.push(c)

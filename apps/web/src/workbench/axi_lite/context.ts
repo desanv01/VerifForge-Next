@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 import { preference } from '../execution/api'
 import type { Session } from '../execution/Workbench'
 import { validID } from '../execution/model'
-import { attempt } from './model'
+import { attempt, corrected, original } from './model'
 import type { Summary } from './model'
 import type { Job } from './api'
 
@@ -23,7 +23,7 @@ export const useDesk = () => useContext(Workspace)!
 
 function valid(page:Page) {
   if (page.id === 'new' || page.id === 'history') return !page.attempt && !page.panel && !page.job &&
-    (!page.copy || page.id === 'new' && validID(page.copy))
+    (!page.copy || page.id === 'new' && [original,corrected].includes(page.copy))
   return !page.copy && validID(page.id) && (page.attempt === undefined || validID(page.attempt)) &&
     (page.panel === undefined || panels.includes(page.panel)) && (page.job === undefined || validID(page.job))
 }

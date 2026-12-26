@@ -123,9 +123,15 @@ def published(session, key, *, root=None, release=None):
         _, original = attempt(session, source)
         saved = event(session, original, "axi_lite.published")
         if (not saved or admission["parent"] != {
-                "source_attempt_id": source, "publication_sha256": service.digest(saved)}
-                or comparison.get("first_id") != source or comparison.get("second_id") != key):
+                "source_attempt_id": source, "publication_sha256": service.digest(saved)}):
             raise service.Conflict("Replay differs from its admitted parent.")
+        # Recheck the selected source, even when only the child is reopened.
+        # Its own possible ancestors do not affect this pairwise comparison.
+        original_study = evidence.snapshot(session, source, root=root)
+        if (saved["attempt_id"] != source or saved["verified_sha256"] != service.digest(original_study.facts)
+                or saved["result_sha256"] != service.digest(original_study.result.model_dump(mode="json"))
+                or service.digest(comparison) != service.digest(evidence.compare_snapshots(original_study, study))):
+            raise service.Conflict("Replay comparison or source evidence changed.")
     if (receipt["attempt_id"] != key or receipt["runner_attempt_id"] != study.result.attempt_id
             or receipt["result_sha256"] != service.digest(row.result)
             or receipt["verified_sha256"] != service.digest(study.facts)

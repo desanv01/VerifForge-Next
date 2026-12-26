@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Facts, Icon } from '../views/shared'
 import { Notice } from '../execution/common'
 import { requireMatch, runnable, short } from '../execution/model'
-import { checkJob, projects, proposal } from './api'
+import { checkJob, projects, proposal, verifiedJob } from './api'
 import { jobPage, locationFor, useDesk } from './context'
 import { hex, mask, offsets } from './ledger'
 import { attempt, cases, checkDetail, contract, corrected, hashText, original, sorted, variant } from './model'
@@ -93,7 +93,8 @@ export function Source({p}:{p:Preview}) {
 export function Diff({p}:{p:Preview}) {
   return <div className="fx-stack">
     <div><h2>Configuration diff · MUTANT 2 → 0</h2>
-      <p>Both configurations use the same registers.sv. The file has no changes. The parameter selects which branch executes.</p></div>
+      <p>Both configurations use the same registers.sv. The parameter selects which branch executes.</p>
+      <code>{branch(p.source)}</code></div>
     <div className="fx-two">{[original,corrected].map((fixture,i) => <div className="ar-diff" key={fixture}>
       <p className="iv-kicker">{i ? 'Candidate':'Original'} · {variant(fixture as Fixture)}</p>
       <code className={i ? 'iv-good':'iv-bad'}>{i ? '+ MUTANT = 0':'− MUTANT = 2'}</code>
@@ -120,9 +121,10 @@ export function Candidate({c}:{c:Detail}) {
       const prior = items.map(x => checkJob(x,id))
       const pending = prior.find(j => j.state === 'active')
       if (pending) return open(jobPage(c,pending.id))
-      const raw = await api.submit(path,{kind:'candidate',candidate_fixture_id:corrected},value => {
-        const j = checkJob(value,id)
+      const raw = await api.submit(path,{kind:'candidate',candidate_fixture_id:corrected},async value => {
+        const j = await verifiedJob(value,id)
         requireMatch(j.originalHash === p.original_result_hash && j.policyHash === p.policy_hash && j.suite === p.suite_hash)
+        requireMatch(j.cases.every((row,i) => sorted(row.plan) === sorted(p.cases[i].plan)))
       },p.confirmation,async () => {
         // Read back a single new matching job. Never retry a POST on a timer.
         const saved = await api.read<{items:unknown[]}>(path)

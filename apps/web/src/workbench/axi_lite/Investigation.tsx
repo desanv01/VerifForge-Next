@@ -4,7 +4,7 @@ import { Overlay } from '../Controls'
 import { Facts, Icon, Verdict } from '../views/shared'
 import { Notice, useSaved } from '../execution/common'
 import { active, label, requireMatch, runnable, short } from '../execution/model'
-import { byAttempt, checkJob } from './api'
+import { byAttempt, verifiedJob } from './api'
 import type { Job } from './api'
 import { home, jobPage, locationFor, useDesk } from './context'
 import type { Page, Panel } from './context'
@@ -14,7 +14,7 @@ import { Candidate, Inputs, Source } from './Candidate'
 import { CaseSelector, Checks, Clock, Report } from './Report'
 import { Channels } from './Channels'
 import { Transactions } from './Transactions'
-import { hex } from './ledger'
+import { hex, ledger } from './ledger'
 import { Compare, Evidence } from './Evidence'
 
 export function Outcome({c}:{c:Summary}) {
@@ -51,7 +51,7 @@ function Study({c,page}:{c:Detail;page:Page}) {
     queryKey:jobKey,enabled:!!jobID,
     queryFn:async ({signal}) => {
       requireMatch(jobID && parentID && (!c.job_id || jobID === c.job_id))
-      const job = checkJob(await api.read('/repairs/'+jobID,{signal,expectedStatus:200}),parentID,jobID,client.getQueryData<Job>(jobKey))
+      const job = await verifiedJob(await api.read('/repairs/'+jobID,{signal,expectedStatus:200}),parentID,jobID,client.getQueryData<Job>(jobKey))
       if (c.job_id) {
         const row = job.cases[c.ordinal!-1]
         requireMatch(row.attempt === attempt(c) && row.campaign === c.id && row.experiment === a.experiment_record_id &&
@@ -94,6 +94,8 @@ function Study({c,page}:{c:Detail;page:Page}) {
   const canReview = checked && c.repair_ready && !c.job_id && !c.source_attempt_id
   const repairView = ['Checks','Report','Correction'].includes(panel)
   const nextJob = related[0]
+  const read = checked && sig?.failure_class === 'axil.read_value' ? ledger(c).rows[sig.first_cycle].response : undefined
+  const pin = read && sig ? c.observed![sig.first_cycle] : undefined
   return <>
     {job && originalStudy && <CaseSelector job={job} parent={originalStudy} c={c}/>}
     <div className="iv-row iv-title">
@@ -130,8 +132,8 @@ function Study({c,page}:{c:Detail;page:Page}) {
           <p role="alert">This repair view is unavailable. Check execution access and the saved job status.</p>}
     </section> : <>
       {checked && sig && <div className="fx-find"><button className="iv-link" onClick={() => {pick(sig.first_cycle);show('Timing')}}>
-        <Icon name="warn"/>First {c.verdict === 'property_failure' ? 'property failure':'mismatch'} · Edge {sig.first_cycle} · {sig.requirement_id} / {sig.failure_class} · {sig.failure_class === 'axil.read_value' && c.observed![sig.first_cycle].r_data === 0xAABBCCDD && sig.expected === '(0, 297481181)' ?
-          'Expected 0x11BB33DD, observed 0x'+hex(c.observed![sig.first_cycle].r_data) : 'Expected '+sig.expected+', observed '+sig.observed}
+        <Icon name="warn"/>First {c.verdict === 'property_failure' ? 'property failure':'mismatch'} · Edge {sig.first_cycle} · {sig.requirement_id} / {sig.failure_class} · {read && pin && pin.r_resp === read.resp ?
+          'Expected 0x'+hex(read.data)+', observed 0x'+hex(pin.r_data) : 'Expected '+sig.expected+', observed '+sig.observed}
       </button></div>}
       <div className="iv-nav"><div role="tablist" aria-label="Investigation sections">
         {available.map((name,i) => <button role="tab" className="iv-link" key={name} aria-selected={name === panel} aria-controls="study-panel"
