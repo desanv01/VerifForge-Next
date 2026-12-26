@@ -116,7 +116,8 @@ function Study({c,page}:{c:Detail;page:Page}) {
     {c.evidence_unavailable && <div className="fx-notice" role="alert">Evidence unavailable or quarantined. The saved verdict remains in History.
       Timing, replay and downloads are blocked. Check the evidence store in the launcher.</div>}
     {c.release_id !== scope.release_id && <p className="fx-notice">The release changed. Review the recorded study or create a fresh draft.</p>}
-    {checked && c.replay_reason && <p className="fx-strip">{c.replay_reason}</p>}
+    {checked && c.replay_reason && (runnable(scope) || c.replay_reason !== scope.reason) &&
+      <p className="fx-strip">{c.replay_reason}</p>}
     {repairView ? <section className="fx-stack fx-panel">
       {panel === 'Correction' && canReview ? <Candidate c={c}/> :
         job && originalStudy && panel === 'Checks' ? <Checks job={job} parent={originalStudy}/> :
