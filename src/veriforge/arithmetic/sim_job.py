@@ -1,9 +1,31 @@
 """Trusted child entrypoint for curated arithmetic fixtures."""
+from hashlib import sha256
 import json
 import os
 import sys
 from pathlib import Path
 from cocotb_tools.runner import get_runner
+
+
+def _support(build):
+    """The installed, read-only image ships the five generic runtime objects.
+    A standalone build continues to compile its own Verilator runtime.
+    """
+    directory = Path("/opt/vf-arithmetic-runtime")
+    if not directory.is_dir() or Path(__file__).resolve() != Path("/app/src/veriforge/arithmetic/sim_job.py"):
+        return
+    manifest = (directory / "SHA256SUMS").read_bytes()
+    expected = dict(line.split()[::-1] for line in manifest.decode("ascii").splitlines())
+    names = {"verilated" + suffix + ".o" for suffix in ("", "_dpi", "_vpi", "_vcd_c", "_threads")}
+    if names != expected.keys():
+        raise RuntimeError("Invalid Verilator support inventory")
+    for name in sorted(names):
+        data = (directory / name).read_bytes()
+        if sha256(data).hexdigest() != expected[name]:
+            raise RuntimeError("Verilator support changed")
+        with (build / name).open("xb") as dest:
+            dest.write(data)
+    print("Verilator runtime SHA256SUMS", sha256(manifest).hexdigest(), flush=True)
 
 
 def main():
@@ -12,6 +34,7 @@ def main():
     # than to execute. Pin GNU Make's Verilator C++ optimization settings
     # here so this build policy is part of the recorded job hash.
     os.environ["MAKEFLAGS"] = "OPT_GLOBAL=-O0 OPT_FAST=-O0 OPT_SLOW=-O0"
+    _support(Path(job["build"]))
     runner = get_runner("verilator")
     runner.build(sources=[job["source"]], hdl_toplevel="multiplier", build_dir=job["build"],
                  parameters=job["parameters"], build_args=["-Wno-fatal"], waves=True)
