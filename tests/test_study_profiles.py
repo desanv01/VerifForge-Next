@@ -100,7 +100,8 @@ def test_sealed_ledger_preserves_unpublished_bytes_outside_snapshots(tmp_path):
     for sub in (published, orphan, f".pending-{uuid4()}-test", "exports/" + export):
         (root / sub).mkdir(parents=True)
         (root / sub / "output").write_bytes(b"fixture")
-    (root / published / "result.json").write_text(json.dumps(result))
+    wire = json.dumps(result, indent=2).encode()
+    (root / published / "result.json").write_bytes(wire)
     archive = root / "exports" / export / (lease + ".zip")
     archive.write_bytes(b"fixture")
     with patch("execution.publications.local_path", side_effect=Path):
@@ -113,6 +114,14 @@ def test_sealed_ledger_preserves_unpublished_bytes_outside_snapshots(tmp_path):
         receipt, = (tmp_path / "Quarantine").glob("*/inventory.json")
         assert len(json.loads(receipt.read_text())["files"]) == 3
         assert not (root / orphan).exists() and archive.read_bytes() == b"fixture"
+        (root / published / "result.json").write_bytes(wire + b" ")
+        assert not reconcile(ws) and state["publications"]["damaged"] == [published]
+        (root / published / "result.json").write_bytes(wire)
+        extra = root / published / "unlisted"
+        extra.mkdir()
+        assert not reconcile(ws) and state["publications"]["damaged"] == [published]
+        extra.rmdir()
+        assert reconcile(ws)
         archive.write_bytes(b"changed")
         (root / published / "output").unlink()
         assert not reconcile(ws)

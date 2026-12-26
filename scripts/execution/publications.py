@@ -34,14 +34,16 @@ def reconcile(ws):
         actual = {k.split("/", 1)[1]: v for k, v in inventory.items() if k.startswith(key + "/")}
         if not (set(names) | {"result.json"}) <= actual.keys():
             missing.append(key)
-        elif actual.keys() != set(names) | {"result.json"} or any(actual[n] != h for n, h in names.items()):
+        elif ({p.name for p in (root / key).iterdir()} != set(names) | {"result.json"}
+              or any(actual[n] != h for n, h in names.items())):
             damaged.append(key)
         else:
             path = root / key / "result.json"
-            try:
-                if path.stat().st_size > 4194304 or json.loads(path.read_bytes()) != result:
-                    damaged.append(key)
-            except (ValueError, RecursionError):
+            # PostgreSQL JSON preserves the insertion order of the worker's
+            # model_dump. Match the indented UTF-8 wire form, including types
+            # and whitespace. A comparison of parsed dicts erases both.
+            wire = json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False).encode()
+            if path.stat().st_size != len(wire) or path.read_bytes() != wire:
                 damaged.append(key)
     for key, (lease, sha) in exports.items():
         require(re.fullmatch(_UUID, lease), "Unknown export lease.")
