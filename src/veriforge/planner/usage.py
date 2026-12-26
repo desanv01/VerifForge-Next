@@ -37,7 +37,8 @@ def period(created: int, *, chinese_holiday: bool | None = None) -> str:
     return "peak" if chinese_holiday is False else "holiday_unverified"
 
 
-def measure(usage: object, created: int | None = None, *, chinese_holiday: bool | None = None) -> dict:
+def measure(usage: object, created: int | None = None, *, chinese_holiday: bool | None = None,
+            has_output: bool = False) -> dict:
     """Require reconciled counters even when the typed proposal is rejected."""
     result = dict.fromkeys(COUNTERS)
     result.update(known=False, overrun=False, tariff=TARIFF, invoice_usd=None,
@@ -51,7 +52,8 @@ def measure(usage: object, created: int | None = None, *, chinese_holiday: bool 
             return result
         result[name] = n
     prompt, completion, total, hits, misses = (result[k] for k in COUNTERS)
-    if prompt == 0 or prompt != hits + misses or total != prompt + completion:
+    if (prompt == 0 or prompt != hits + misses or total != prompt + completion
+            or (has_output and completion == 0)):
         return result
     for key, name, limit in (("prompt_tokens_details", "cached_tokens", hits),
                              ("completion_tokens_details", "reasoning_tokens", completion)):

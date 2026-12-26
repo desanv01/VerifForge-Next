@@ -19,8 +19,9 @@ CREATE TABLE guided_investigations (
     project_id text NOT NULL REFERENCES projects(id) CHECK (project_id IN ('fifo_correct','fifo_reset_bug')),
     question text NOT NULL CHECK (length(question) BETWEEN 1 AND 240),
     workspace_id text NOT NULL, generation text NOT NULL, release_id text NOT NULL,
+    app_release text NOT NULL CHECK (app_release ~ '^[a-f0-9]{40}$'),
     slot integer NOT NULL DEFAULT 1, mode text NOT NULL,
-    created_at bigint NOT NULL, expires_at bigint NOT NULL CHECK (expires_at <= created_at + 1800),
+    created_at bigint NOT NULL, expires_at bigint NOT NULL CHECK (expires_at > created_at AND expires_at <= created_at + 1800),
     FOREIGN KEY (slot,mode) REFERENCES guided_slot(id,mode)
 );
 CREATE TABLE guided_calls (
@@ -32,12 +33,13 @@ CREATE TABLE guided_calls (
     generation text NOT NULL, sha256 text NOT NULL,
     preview jsonb NOT NULL CHECK (octet_length(preview->>'payload') <= 7168),
     feedback_id text, feedback_sha256 text,
-    created_at bigint NOT NULL, expires_at bigint NOT NULL CHECK (expires_at <= created_at + 300),
+    created_at bigint NOT NULL, expires_at bigint NOT NULL CHECK (expires_at > created_at AND expires_at <= created_at + 300),
     owner_hash text, invoked_at bigint, invocation integer UNIQUE CHECK (invocation IN (1,2)),
     receipt jsonb, reason text, usage jsonb, identity jsonb, response_sha256 text,
     CHECK ((round = 1 AND feedback_id IS NULL AND feedback_sha256 IS NULL) OR
            (round = 2 AND feedback_id IS NOT NULL AND feedback_sha256 IS NOT NULL)),
     CHECK ((invocation IS NULL) = (invoked_at IS NULL)),
+    CHECK (invoked_at IS NULL OR (invoked_at >= created_at AND invoked_at < expires_at)),
     CHECK ((invocation IS NULL) = (state IN ('pending','claimed','cancelled','expired'))),
     UNIQUE (investigation_id,round), UNIQUE (id,investigation_id,round)
 );
@@ -87,6 +89,30 @@ CREATE TABLE guided_events (
 );
 
 -- No API or History principal may forge provider ownership, publication or receipts.
+CREATE FUNCTION guided_deadline() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    t bigint := floor(extract(epoch FROM clock_timestamp()));
+BEGIN
+    IF NEW.created_at > t OR NEW.expires_at <= t THEN
+        RAISE EXCEPTION 'Invalid Guided approval window';
+    END IF;
+    IF TG_TABLE_NAME = 'guided_calls' THEN
+        IF NOT EXISTS (
+            SELECT FROM public.guided_investigations i
+            WHERE i.id=NEW.investigation_id AND i.project_id='fifo_reset_bug'
+                AND i.created_at <= NEW.created_at AND NEW.expires_at <= i.expires_at
+        ) THEN RAISE EXCEPTION 'Grant outside investigation window'; END IF;
+        IF NEW.invoked_at > t THEN RAISE EXCEPTION 'Invalid invocation time'; END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER guided_investigation_time BEFORE INSERT ON guided_investigations
+    FOR EACH ROW EXECUTE FUNCTION guided_deadline();
+CREATE TRIGGER guided_call_time BEFORE INSERT ON guided_calls
+    FOR EACH ROW EXECUTE FUNCTION guided_deadline();
+CREATE TRIGGER guided_invocation_time BEFORE UPDATE ON guided_calls
+    FOR EACH ROW WHEN (NEW.state IN ('claimed','invoked')) EXECUTE FUNCTION guided_deadline();
+
 CREATE FUNCTION guided_transition() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_TABLE_NAME = 'guided_proposals' THEN

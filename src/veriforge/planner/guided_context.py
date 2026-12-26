@@ -15,6 +15,7 @@ PATH = "/chat/completions"
 DESTINATION = "https://" + HOST + PATH
 BODY_LIMIT = 7168
 WIRE_VERSION = "veriforge.planner-wire.v2"
+D1_QUESTION = "Does reset clear a nonempty FIFO when read and write are asserted together?"
 
 
 def canonical(value: object) -> str:
@@ -191,13 +192,15 @@ def preview(question: str, feedback: dict | None = None) -> dict:
                 context_sha256=digest(user))
 
 
-def validate_body(body: str, sha256: str, round_number: int) -> None:
-    """Host reconstructs every byte. Envelope and prompt are never caller-configurable."""
+def validate_body(body: str, sha256: str, round_number: int, *, live: bool = False) -> None:
+    """Rebuild every byte. Only the reviewed D1 question can use the live grant."""
     if (type(body) is not str or len(body) > BODY_LIMIT or type(round_number) is not int
-            or round_number not in (1, 2) or digest(body) != sha256):
+            or round_number not in (1, 2) or type(live) is not bool or digest(body) != sha256):
         raise ValueError("invalid_request")
     try:
         context = parse(parse(body)["messages"][1]["content"])
+        if live and context["question"] != D1_QUESTION:
+            raise ValueError("invalid_request")
         feedback = context.get("checked")
         if (feedback is not None) == (round_number == 2):
             if preview(context["question"], feedback)["payload"] == body:

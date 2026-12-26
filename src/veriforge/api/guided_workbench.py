@@ -28,6 +28,7 @@ class GuidedAccess(Access):
         return caps, reason
 
     def probe(self):
+        guided_store.app_release()
         with session_factory(self.engine)() as session:
             guided_store.mode(session)
 

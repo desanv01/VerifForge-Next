@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import re
+import stat
 import time
 
 from sqlalchemy import BigInteger, Column, Integer, JSON, MetaData, String, Table, func, select, text
 
+from veriforge.rtl.runner import encoded, strict_json
 from . import fifo_runtime, service
 from .database import identifier
 
@@ -21,7 +25,7 @@ def _table(name, *fields):
 
 
 investigations = _table("investigations", "project_id", "question", "workspace_id", "generation",
-                        "release_id", "mode", Column("expires_at", BigInteger))
+                        "release_id", "app_release", "mode", Column("expires_at", BigInteger))
 calls = _table("calls", "investigation_id", Column("round", Integer), "generation",
                Column("state", String, server_default="pending"), "sha256", Column("preview", JSON),
                "feedback_id", "feedback_sha256", Column("expires_at", BigInteger), "owner_hash",
@@ -39,10 +43,24 @@ events = _table("events", "investigation_id", Column("revision", Integer), "kind
 # Only the private sender principal can select the receipt and proof of ownership.
 PUBLIC_CALL = tuple(c for c in calls.c if c.name not in {"owner_hash", "receipt"})
 PENDING = ("pending", "claimed", "invoked")
+AUTHORITY = Path("/authority")
 
 
 def now():
     return int(time.time())
+
+
+def clock(session):
+    if session.get_bind().dialect.name == "postgresql":
+        return session.scalar(text("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint"))
+    return now()
+
+
+def app_release():
+    value = os.getenv("VF_GUIDED_APP", "")
+    if not re.fullmatch("[a-f0-9]{40}", value):
+        raise RuntimeError("Missing Guided application pin")
+    return value
 
 
 def fence(session, *, sealing=False):
@@ -64,15 +82,100 @@ def mode(session):
     return actual
 
 
+def current_state(call, inv, launch, at):
+    """Project expired authority in History without writing to the restored database."""
+    state = call["state"]
+    if state not in PENDING:
+        return state
+    same = (launch["compute"] and inv["workspace_id"] == launch["workspace_id"]
+            and inv["app_release"] == app_release() and call["generation"] == launch["generation"]
+            and inv["release_id"] == os.environ["VF_FIFO_RELEASE"])
+    eligible = (same and inv["created_at"] <= call["created_at"] <= at
+                and call["expires_at"] <= min(inv["expires_at"], launch["expires_at"], call["created_at"] + 300)
+                and at < min(launch["expires_at"], inv["expires_at"]))
+    if state == "invoked":
+        if not eligible or not call["created_at"] <= call["invoked_at"] <= at < call["invoked_at"] + 100:
+            return "unknown"
+    elif not eligible or at >= call["expires_at"]:
+        return "expired"
+    return state
+
+
+def expire(session, launch):
+    """Persist stale operations under the slot fence, never silently freeing a possible send."""
+    at = clock(session)
+    rows = session.execute(select(*PUBLIC_CALL).where(calls.c.state.in_(PENDING))).mappings().all()
+    for call in rows:
+        inv = get(session, investigations, call["investigation_id"])
+        if current_state(call, inv, launch, at) != call["state"]:
+            state = revoke(session, call, expired=True)
+            record(session, inv["id"], state, call["id"])
+
+
+def _record(name):
+    path = AUTHORITY / name
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 4096:
+        raise ValueError("Unverified host reservation")
+    with path.open("rb") as stream:
+        raw = stream.read(4097)
+    data = strict_json(raw)
+    if len(raw) != info.st_size or type(data) is not dict:
+        raise ValueError("Incomplete host reservation")
+    return data
+
+
+def _aligned(invoked, launch):
+    """Match the host ledger exactly. Never return any of its contents over HTTP."""
+    if not AUTHORITY.is_dir() or AUTHORITY.is_symlink():
+        return False
+    acknowledged = _record("accepted.json")
+    for number in (1, 2):
+        item = invoked.get(number)
+        external = _record(f"{number}.json")
+        if not item:
+            if external is not None or (number == 1 and acknowledged is not None):
+                return False
+            continue
+        call, inv = item
+        expected = dict(workspace=launch["workspace_id"], release=app_release(),
+                        generation=call["generation"], investigation=inv["id"], call=call["id"],
+                        round=number, sha256=call["sha256"])
+        if (inv["workspace_id"] != expected["workspace"] or inv["app_release"] != expected["release"]
+                or inv["release_id"] != os.environ["VF_FIFO_RELEASE"]
+                or encoded(external) != encoded(expected)):
+            return False
+        if number == 1 and (call["state"] == "accepted" or acknowledged is not None):
+            if call["state"] != "accepted" or encoded(acknowledged) != encoded(expected):
+                return False
+    return True
+
+
 def status(session):
-    rows = session.execute(select(calls.c.state, calls.c.invocation, calls.c.usage))
-    used = 0
-    held = False
-    for state, invocation, usage in rows:
-        used += int(invocation is not None or state in ("pending", "claimed"))
-        if invocation is not None and state != "invoked":
+    profile = mode(session)
+    launch, at = fifo_runtime.current(), clock(session)
+    rows = session.execute(select(*PUBLIC_CALL).where(
+        calls.c.invocation.is_not(None) | calls.c.state.in_(PENDING))).mappings().all()
+    invoked, pending, held = {}, 0, False
+    for call in rows:
+        inv = get(session, investigations, call["investigation_id"])
+        state = current_state(call, inv, launch, at)
+        if call["invocation"] is None:
+            pending += int(state in ("pending", "claimed"))
+            continue
+        invoked[call["invocation"]] = call, inv
+        usage = call["usage"]
+        if state != "invoked":
             held |= state == "unknown" or not usage or not usage.get("known") or usage.get("overrun", False)
-    return {"mode": mode(session), "remaining": max(0, 2 - used), "held": bool(held)}
+    if profile == "live":
+        try:
+            held |= not _aligned(invoked, launch)
+        except (OSError, ValueError):
+            held = True
+    return {"mode": profile, "remaining": 0 if held else max(0, 2 - len(invoked) - pending), "held": bool(held)}
 
 
 def get(session, table, key, investigation_id=None):
@@ -99,7 +202,7 @@ def revision(session, key):
 
 
 def add(session, table, **fields):
-    row = {"id": identifier(), "created_at": now(), **fields}
+    row = {"id": identifier(), "created_at": clock(session), **fields}
     session.execute(table.insert().values(**row))
     return row
 

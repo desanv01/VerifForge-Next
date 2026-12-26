@@ -52,7 +52,7 @@ class Desk:
         assert self.http(ROOT)["mode"] == "rehearsal"
         wait_ready(lambda: self.http("runtime/status")["capabilities"]["simulation"] == "ready", 45)
 
-    def http(self, path, body=None, status=200, *, key=None, download=False):
+    def http(self, path, body=None, status=200, *, key=None, download=False, exact=False):
         binary = isinstance(body, bytes)
         data = body if binary or body is None else json.dumps(body).encode()
         headers = {**self.headers, "Idempotency-Key": key or str(uuid4()),
@@ -66,6 +66,11 @@ class Desk:
             raw = response.read()
             assert response.status == status, (path, response.status, status)
             assert response.headers["Cache-Control"] == "no-store"
+            if exact:
+                assert response.url == f"{self.origin}/api/{path}" and int(response.headers["Content-Length"]) == len(raw)
+                if path.endswith(("/samples.csv", "/download", "/report")):
+                    assert sha(raw) == response.headers["X-Content-SHA256"]
+                return raw
             if download:
                 assert sha(raw) == response.headers["X-Content-SHA256"]
                 return raw
@@ -141,7 +146,8 @@ def scripted(call):
 
 
 def owner(launch, preview, number):
-    context = dict(mode="rehearsal", workspace_id=launch["workspace_id"], generation=launch["generation"],
+    context = dict(mode="rehearsal", app_release=os.environ["VF_GUIDED_APP"],
+                   workspace_id=launch["workspace_id"], generation=launch["generation"],
                    release=os.environ["VF_FIFO_RELEASE"])
 
     def private(action, ok=True, **fields):
@@ -225,5 +231,15 @@ def exercise(desk, send):
 if __name__ == "__main__":
     assert not sys.flags.optimize and os.environ["VF_GUIDED_MODE"] == "rehearsal" and os.getuid() == 4
     session = json.loads(Path("/control/session.json").read_bytes())
-    exercise(Desk(session), lambda preview, number: owner(session, preview, number))
-    print("Verified real control, reset discrepancy, unexecuted follow-up, replay, reports and ZIPs.")
+    if sys.argv[1:] == ["--audit"]:
+        import check_guided_fifo
+        snapshot = json.load(sys.stdin)
+        original, = [r["id"] for r in snapshot["guided_investigations"] if r["project_id"] == "fifo_reset_bug"]
+        control, = [r["id"] for r in snapshot["guided_investigations"] if r["project_id"] == "fifo_correct"]
+        desk = Desk(session)
+        check_guided_fifo.verify(snapshot, lambda path: desk.http(path, exact=True), original, control,
+                                 mode="rehearsal", evidence=Path("/artifacts"))
+        print("Independent SQL, HTTP, VCD, ZIP and artifact audit passed.")
+    else:
+        exercise(Desk(session), lambda preview, number: owner(session, preview, number))
+        print("Verified real control, reset discrepancy, unexecuted follow-up, replay, reports and ZIPs.")

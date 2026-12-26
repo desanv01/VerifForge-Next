@@ -84,14 +84,14 @@ def process(ws, machine=False):
     current = read(ws.control / "session.json")
     require(current["workspace_id"] == ws.owner and current["generation"] == ws.state["generation"]
             and current["compute"] and current["expires_at"] > time.time(), "Expired Guided session.")
-    context = dict(mode=mode, workspace_id=ws.owner, generation=current["generation"],
+    context = dict(mode=mode, workspace_id=ws.owner, generation=current["generation"], app_release=ws.release["head"],
                    release=ws.release["simulator"])
 
     def private(action, **fields):
         wire = json.dumps(dict(context, action=action, **fields), allow_nan=False).encode()
         require(len(wire) <= 384 * 1024, "Owner receipt exceeds the transfer bound.")
         raw = cli("exec", "-i", "--user", "4:70", api["Id"], "/opt/app-venv/bin/python",
-                  "-B", "-m", "veriforge.core.guided_owner", data=wire, limit=6 if action == "active" else 30,
+                  "-B", "-m", "veriforge.core.guided_owner", data=wire, limit=12 if action == "active" else 40,
                   step="Settle Guided grant. Check history before taking any further action")
         require(len(raw) < 32768, "Invalid grant response.")
         response = json.loads(raw)
@@ -99,6 +99,25 @@ def process(ws, machine=False):
         return response
 
     with exclusive(GUIDED.storage / "Locks" / "foreground", wait=0):
+        # Spool only a bounded, filtered response and the *spent* owner token.
+        # This folder is never mounted into a job, included in an export or
+        # considered an authorization. Recovery always precedes a new request.
+        from .privacy import private_storage
+        spool = local_path(ws.record.parent / ws.owner / "custody")
+        spool.mkdir(exist_ok=True)
+        ledger = local_path(ws.authority)
+        private_storage(spool, ledger)
+        pending = spool / "unsettled.json"
+        if pending.exists():
+            private_storage(pending)
+            saved = read(pending)
+            record = saved["record"]
+            require(record["workspace"] == ws.owner and record["release"] == ws.release["head"]
+                    and saved["binding"]["sha256"] == record["sha256"]
+                    and saved["binding"]["call_id"] == record["call"], "Wrong release for receipt recovery.")
+            result = private("recover", **saved["binding"], receipt=saved["receipt"],
+                             original_generation=record["generation"])
+            return _finish(pending, ledger, record, mode, result, recovered=True)
         call = private("pending")["call"]
         if not call:
             return {"state": "No request awaiting approval"}
@@ -112,6 +131,7 @@ def process(ws, machine=False):
             print("Round", call["round"], "  Request", call["id"], "  UTF-8 bytes", len(body))
             print(call["body"])
             print("SHA-256", call["sha256"])
+            print("Leave at least 100 seconds on the grant for final checks and delivery.")
             print("Confirm the question contains no confidential or identifying data.")
             if input("Compare with the browser. Type SEND to approve this request only: ") != "SEND":
                 return {"state": "No submission. Cancel in the browser or allow the grant to expire."}
@@ -120,7 +140,6 @@ def process(ws, machine=False):
         record = dict(workspace=ws.owner, release=ws.release["head"], generation=current["generation"],
                       investigation=call["investigation_id"], call=call["id"], round=call["round"],
                       sha256=call["sha256"])
-        ledger = local_path(GUIDED.storage / "Budget" / "group-08-s1")
         claimed = private("claim", **binding)
         require(claimed["call"] == call, "Request changed. Stop and review.")
         binding["token"] = claimed["token"]
@@ -128,7 +147,7 @@ def process(ws, machine=False):
 
         def authorize():
             nonlocal started
-            require(not started and time.time() < min(call["expires_at"], current["expires_at"]),
+            require(not started and time.time() + (100 if live else 0) < min(call["expires_at"], current["expires_at"]),
                     "The one-use grant expired or was consumed.")
             require(sender_pins(ROOT) == ws.release["sender"], "Sender changed since preview.")
             started = True
@@ -138,13 +157,17 @@ def process(ws, machine=False):
             return True
 
         def cancelled():
-            return private("active", **binding).get("active") is not True
+            return (private("active", **binding).get("active") is not True
+                    or time.time() >= min(call["expires_at"], current["expires_at"]))
 
         try:
             receipt = send(call["body"], call["sha256"], call["round"], authorize, mode, cancelled=cancelled)
             require(started, "Submission was not authorized.")
+            _create(pending, {"record": record, "binding": binding, "receipt": receipt})
             result = private("complete", **binding, receipt=receipt)
         except (Exception, KeyboardInterrupt):
+            if pending.exists():
+                raise Hold("Receipt pending. Choose M again to settle locally without sending.") from None
             try:
                 private("abort", **binding)
             except Exception:
@@ -152,7 +175,20 @@ def process(ws, machine=False):
             if started:
                 raise Hold("Submission uncertain. Stop, reconcile and check history. Never resend.") from None
             raise Hold("No submission. Check the private prompt and current approval.") from None
-        if live and call["round"] == 1 and result["state"] == "accepted":
-            _create(ledger / "accepted.json", record)
-        return {"state": result["state"], "round": call["round"], "mode": mode,
-                "request_sha256": call["sha256"]}
+        return _finish(pending, ledger, record, mode, result)
+
+
+def _finish(pending, ledger, record, mode, result, *, recovered=False):
+    if mode == "live" and record["round"] == 1 and result["state"] == "accepted":
+        require(read(ledger / "1.json") == record, "Check the original request reservation.")
+        marker = ledger / "accepted.json"
+        if marker.exists():
+            require(read(marker) == record, "First acknowledgement differs from reservation.")
+        else:
+            _create(marker, record)
+    pending.unlink()
+    settled = {"state": result["state"], "round": record["round"], "mode": mode,
+               "request_sha256": record["sha256"]}
+    if recovered:
+        settled["receipt_recovered"] = True
+    return settled

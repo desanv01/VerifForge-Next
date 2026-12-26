@@ -44,7 +44,7 @@ if __name__ == "__main__" and "_expected" not in globals():
 context, flash, _pins = _load_sources()
 _pins["owner"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 # Pin the reopened code before it can access the private pipe, even across
-# a long interactive review. Command arguments contain only path and digests.
+# a long interactive review. Only path, digests and deadline travel in argv.
 _BOOTSTRAP = """
 import hashlib, json, pathlib, sys
 __file__ = sys.argv[1]
@@ -58,6 +58,7 @@ CONNECT_SECONDS = 10
 TOTAL_SECONDS = 90
 MAX_PIPE = 360_000
 _SECRET = re.compile(r"[A-Za-z0-9._~-]{12,256}")
+_TLS_READY = b"+"
 
 
 def _prompt() -> str:
@@ -108,10 +109,12 @@ def _deadline(seconds: float):
     return timer
 
 
-def _exchange(body: str, sha256: str, key: str) -> dict:
+def _exchange(body: str, sha256: str, release: Callable[[], str | None]) -> dict:
     """Exactly one HTTPS POST, no redirect, proxy, ambient client cert or retry."""
     conn = http.client.HTTPSConnection(context.HOST, port=443, timeout=CONNECT_SECONDS,
                                        context=ssl.create_default_context())
+    conn.auto_open = False  # Never reconnect after the explicitly verified TLS connection.
+    key = None
     status, reason, complete = None, "", False
     entity = bytearray()
     try:
@@ -121,6 +124,9 @@ def _exchange(body: str, sha256: str, key: str) -> dict:
         finally:
             timer.cancel()
         conn.sock.settimeout(TOTAL_SECONDS)
+        key = release()
+        if type(key) is not str or not _SECRET.fullmatch(key):
+            return flash.capture(sha256, b"", None, complete=False, mode="live", reason="cancelled")
         conn.request("POST", context.PATH, body=body.encode("utf-8"),
                      headers={"Content-Type": "application/json", "Accept": "application/json",
                               "Connection": "close", "Authorization": "Bearer " + key})
@@ -182,30 +188,47 @@ def _job(process):
     return lambda: win.CloseHandle(job)
 
 
+def _release() -> str | None:
+    """Child waits after TLS. EOF, a partial line or a rejected grant cannot POST."""
+    sys.stdout.buffer.write(_TLS_READY)
+    sys.stdout.buffer.flush()
+    frame = sys.stdin.buffer.readline(258)
+    return frame[:-1].decode("ascii") if frame.endswith(b"\n") else None
+
+
 def _child() -> int:
     if (sys.platform != "win32" or not sys.flags.isolated or not sys.flags.no_site
             or not sys.dont_write_bytecode or sys.stdin.isatty() or sys.stdout.isatty()):
         return 1
-    _deadline(TOTAL_SECONDS)
-    # Exactly one frame. No data from CLI args, environment or a durable file.
-    data = sys.stdin.buffer.read(context.BODY_LIMIT + 258)
-    key, raw = data.split(b"\n", 1)
-    key, body = key.decode("ascii"), raw.decode("utf-8")
-    if not _SECRET.fullmatch(key):
+    # Windows uses the same monotonic clock across processes. Keep the original
+    # deadline even if Python startup or the parent's active check is slow.
+    remaining = float(sys.argv[3]) - time.monotonic()
+    if not 0 < remaining <= TOTAL_SECONDS:
+        return 124
+    _deadline(remaining)
+    # No credential in this first frame. Only a reviewed live body may connect.
+    frame = sys.stdin.buffer.readline(context.BODY_LIMIT + 2)
+    if not frame.endswith(b"\n"):
         return 1
+    body = frame[:-1].decode("utf-8")
     sha256 = context.digest(body)
     user = context.parse(context.parse(body)["messages"][1]["content"])
-    context.validate_body(body, sha256, 2 if "checked" in user else 1)
-    receipt = _exchange(body, sha256, key)
+    context.validate_body(body, sha256, 2 if "checked" in user else 1, live=True)
+    receipt = _exchange(body, sha256, _release)
     sys.stdout.buffer.write(context.canonical(receipt).encode("ascii"))
     return 0
 
 
-def _pipe(process, data, output):
+def _pipe(process, body, ready, output):
     try:
-        with process.stdin:
-            process.stdin.write(data)
-        output.append(process.stdout.read(MAX_PIPE + 1))
+        process.stdin.write(body.encode() + b"\n")
+        process.stdin.flush()
+        prefix = process.stdout.read(1)
+        if prefix == _TLS_READY:
+            ready.set()
+            prefix = b""
+        # TLS faults return a receipt directly, without a credential request.
+        output.append(prefix + process.stdout.read(MAX_PIPE + 1))
     except (OSError, ValueError):
         pass
 
@@ -219,7 +242,7 @@ def _live(body, sha256, key, cancelled):
     process = subprocess.Popen(
         # A venv redirector can start a grandchild before job assignment.
         [sys._base_executable, "-I", "-B", "-S", "-c", _BOOTSTRAP,
-         str(Path(__file__).resolve()), context.canonical(_pins)],
+         str(Path(__file__).resolve()), context.canonical(_pins), str(deadline)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         env={"SystemRoot": os.environ["SystemRoot"]}, close_fds=True,
         creationflags=subprocess.CREATE_NO_WINDOW,
@@ -227,23 +250,44 @@ def _live(body, sha256, key, cancelled):
     close_job = thread = None
     try:
         close_job = _job(process)
+        if cancelled() is not False:
+            return unknown("cancelled")
+        if time.monotonic() >= deadline:
+            return unknown("timeout")
+        ready = threading.Event()
+        released = False
         output = []
-        thread = threading.Thread(target=_pipe, args=(process, (key + "\n" + body).encode(), output))
+        thread = threading.Thread(target=_pipe, args=(process, body, ready, output))
         thread.start()
         while thread.is_alive():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return unknown("timeout")
-            thread.join(min(1.0, remaining))
-            if thread.is_alive() and cancelled is not None and cancelled():
+            thread.join(min(1.0 if released else 0.025, remaining))
+            if not thread.is_alive() or not ready.is_set():
+                continue
+            # A fresh authoritative check after TLS gates the only credential
+            # handoff. No truthy/falsy coercion and no stale pre-connect check.
+            if cancelled() is not False:
+                if released and output:
+                    # Preserve an already collected late receipt. Only the
+                    # durable owner can settle it under the current fence.
+                    break
                 return unknown("cancelled")
+            if not released:
+                if time.monotonic() >= deadline:
+                    return unknown("timeout")
+                process.stdin.write(key.encode("ascii") + b"\n")
+                process.stdin.flush()
+                released = True
         result = process.wait(timeout=max(0, deadline - time.monotonic()))
         if result == 124:
             return unknown("timeout")
         if result or not output or len(output[0]) > MAX_PIPE:
             return unknown("transport_failure")
         receipt = context.parse(output[0].decode("ascii"))
-        if receipt["mode"] != "live" or receipt["request_sha256"] != sha256:
+        if (receipt["mode"] != "live" or receipt["request_sha256"] != sha256
+                or (not released and receipt["http_status"] is not None)):
             return unknown("transport_failure")
         flash.decode(receipt)
         return receipt
@@ -262,9 +306,11 @@ def _live(body, sha256, key, cancelled):
 def send(body: str, sha256: str, round_number: int, authorize: Callable[[], bool],
          mode: str, *, cancelled: Callable[[], bool] | None = None) -> dict:
     """Authorize once after local validation and prompt. No retries, ever."""
-    context.validate_body(body, sha256, round_number)
+    context.validate_body(body, sha256, round_number, live=mode == "live")
     if mode not in ("live", "rehearsal"):
         raise ValueError("invalid_mode")
+    if mode == "live" and not callable(cancelled):
+        raise ValueError("active_check_required")
     key = _prompt() if mode == "live" else None
     if authorize() is not True:
         raise ValueError("grant_unavailable")

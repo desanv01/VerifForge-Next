@@ -124,6 +124,44 @@ def test_missing_or_excess_usage_denied_but_counted():
     assert result["status"] == "rejected" and result["usage"]["overrun"]
 
 
+@pytest.mark.parametrize("index", range(6))
+def test_values_only_never_establish_a_new_reset_occupancy(index):
+    obj = envelope()
+    msg = obj["choices"][0]["message"]
+    content = ctx.parse(msg["content"])
+    previous = deepcopy(content["proposal"]["operations"])
+    content["proposal"]["operations"][index]["value"] += 1
+    msg["content"] = ctx.canonical(content)
+    result = flash.decode(receipt(obj), previous)
+    assert result["status"] == "repeated" and result["reason"] == "same_reset_occupancy"
+    assert result["proposal"] == content["proposal"]
+
+
+def test_new_occupancy_needs_a_subsequent_observation():
+    obj = envelope()
+    msg = obj["choices"][0]["message"]
+    content = ctx.parse(msg["content"])
+    operations = content["proposal"]["operations"]
+    previous = deepcopy(operations)
+    operations.extend([operations[1], operations[1], operations[3]])
+    msg["content"] = ctx.canonical(content)
+    assert flash.decode(receipt(obj), previous)["status"] == "repeated"
+    operations.append(operations[2])
+    msg["content"] = ctx.canonical(content)
+    assert flash.decode(receipt(obj), previous)["status"] == "accepted"
+
+
+def test_nonempty_success_and_zero_output_usage_is_unknown_but_http_error_can_have_zero():
+    obj = envelope()
+    obj["usage"].update(completion_tokens=0, total_tokens=obj["usage"]["prompt_tokens"])
+    result = flash.decode(receipt(obj))
+    assert result["status"] == "unknown" and result["reason"] == "usage_unknown"
+    assert result["proposal"] is None and not result["usage"]["known"]
+    assert result["usage"]["completion_tokens"] == 0 and result["usage"]["peak_usd"] is None
+    result = flash.decode(capture(json.dumps({"usage": obj["usage"], "error": "bad"}).encode(), 400))
+    assert result["usage"]["known"] and result["reason"] == "input_error"
+
+
 @pytest.mark.parametrize("status,reason", [
     (400, "input_error"), (422, "input_error"), (401, "access_denied"), (403, "access_denied"),
     (402, "insufficient_balance"), (429, "rate_limited"), (503, "service_failure"),

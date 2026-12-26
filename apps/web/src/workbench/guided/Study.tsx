@@ -7,7 +7,7 @@ import { Context, Sources } from './Context'
 import { Feedback, Report } from './Feedback'
 import { Editor, Plan, startEdit } from './Proposal'
 import { UsagePanel, metered, providerState } from './Usage'
-import { isChecked, pending, projectName, time } from './model'
+import { isChecked, pending, projectName, question, time } from './model'
 import type { Draft, Edit, Investigation, Library } from './model'
 
 export function Study({study:s,library,edit,update,duplicate,change,now}:{
@@ -26,6 +26,8 @@ export function Study({study:s,library,edit,update,duplicate,change,now}:{
   const next = s.feedback && executed && isChecked(executed) && !s.calls.some(c => c.round === 2)
   const first = !s.calls.length && !s.proposals.length
   const blocked = locked ? 'Requesting a proposal requires a current review window and execution access.' :
+    s.mode === 'live' && s.question !== question ?
+      'The current live approval covers the preset reset question only. You can still enter cycles manually.' :
     library.held || s.calls.some(c => c.state === 'unknown' || c.state === 'accepted' && (!metered(c.usage) || c.usage.overrun)) ?
       'Spending on hold. Reconcile unknown usage or an exceeded reservation in the launcher.' :
       library.items.some(x => x.calls.some(pending)) ? 'Finish or cancel the outstanding request first.' :

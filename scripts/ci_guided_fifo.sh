@@ -45,6 +45,15 @@ admin alembic upgrade head
 admin python -c 'from veriforge.core import database, catalog
 with database.session_factory(database.make_engine()).begin() as s: catalog.seed_catalog(s)'
 db veriforge <infra/app/guided/roles.sql
+export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+python3 -B -c 'from guided.privacy import GRANTS; print(GRANTS)' | db veriforge | python3 -B -c '
+from pathlib import Path
+from types import SimpleNamespace
+from guided.privacy import verify_roles
+import sys
+verify_roles(SimpleNamespace(policy=Path("infra/app/guided"),sql=lambda q: sys.stdin.read()))
+'
+unset PYTHONPATH
 db veriforge <<'SQL'
 ALTER ROLE vf_api LOGIN;
 ALTER ROLE vf_worker LOGIN;
@@ -73,12 +82,16 @@ docker run -d "${locked[@]}" "${temp[@]}" "${common[@]}" --name "$prefix-worker"
   -v "$work/artifacts:/artifacts" -v "$work/broker:/broker:ro" -v "$work/rpc:/rpc:ro" -e "$(url vf_worker)" \
   "$prefix-app" python -m veriforge.core.fifo_runtime
 docker run -d "${locked[@]}" "${temp[@]}" "${common[@]}" --name "$prefix-api" --user 2:2 \
-  -v "$work/artifacts:/artifacts:ro" -e "$(url vf_api)" -e VF_GUIDED_MODE=rehearsal \
+  -v "$GITHUB_WORKSPACE/scripts/check_guided_fifo.py:/app/scripts/check_guided_fifo.py:ro" \
+  -v "$GITHUB_WORKSPACE/scripts/ci_guided_fifo.py:/app/scripts/ci_guided_fifo.py:ro" \
+  -v "$work/artifacts:/artifacts:ro" -e "$(url vf_api)" -e VF_GUIDED_MODE=rehearsal -e VF_GUIDED_APP="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \
   "$prefix-app" python -m veriforge.api.guided_workbench
 if ! docker exec -i --user 4:70 "$prefix-api" python -B - <"$GITHUB_WORKSPACE/scripts/ci_guided_fifo.py"; then
   for role in api worker sim db; do docker logs --tail 25 "$prefix-$role"; done
   exit 1
 fi
+python3 "$GITHUB_WORKSPACE/scripts/check_guided_fifo.py" --sql | db veriforge | \
+  docker exec -i --user 4:70 "$prefix-api" python -B /app/scripts/ci_guided_fifo.py --audit
 test "$(db veriforge <<'SQL'
 SELECT (SELECT version_num FROM alembic_version),
        (SELECT count(*) FROM guided_calls WHERE state='accepted' AND receipt IS NOT NULL),

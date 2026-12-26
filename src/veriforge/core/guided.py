@@ -80,11 +80,14 @@ def _request(session, inv, body, launch, root, *, save):
     if not save:
         return preview
     require(body["sha256"] == preview["sha256"], "Review the exact request again.")
+    context.validate_body(preview["payload"], preview["sha256"], number, live=inv["mode"] == "live")
+    db.expire(session, launch)
     budget = db.status(session)
     busy = session.scalar(select(db.calls.c.id).where(db.calls.c.state.in_(db.PENDING)))
     require(not busy and not budget["held"] and budget["remaining"] == 3 - number,
             "The sender is busy, the budget is reserved or accounting is uncertain.")
-    now = db.now()
+    now = db.clock(session)
+    require(inv["created_at"] <= now < min(inv["expires_at"], launch["expires_at"]))
     return db.add(session, db.calls, investigation_id=key, generation=launch["generation"], round=number,
                   sha256=preview["sha256"], preview=preview, feedback_id=link, feedback_sha256=pin,
                   created_at=now, expires_at=min(now + 300, inv["expires_at"], int(launch["expires_at"])))
@@ -138,10 +141,12 @@ def change(session, launch, action, key, body, request_key, *, root=None, ready)
         if body["revision"] != 0 or body["project_id"] not in fifo.PROJECTS:
             raise ValueError("Invalid investigation")
         context.preview(body["question"])
-        now = db.now()
+        now = db.clock(session)
+        require(now < int(launch["expires_at"]))
         inv = db.add(session, db.investigations, project_id=body["project_id"], question=body["question"],
                      mode=mode, workspace_id=launch["workspace_id"], generation=launch["generation"],
-                     release_id=fifo.release_id(), created_at=now, expires_at=now + 1800)
+                     release_id=fifo.release_id(), app_release=db.app_release(),
+                     created_at=now, expires_at=min(now + 1800, int(launch["expires_at"])))
         db.record(session, inv["id"], "created", inv["id"], key=request_key, request_hash=signature)
         return inv["id"]
     inv = db.get(session, db.investigations, key)
@@ -149,7 +154,9 @@ def change(session, launch, action, key, body, request_key, *, root=None, ready)
     require(inv["workspace_id"] == launch["workspace_id"] and inv["release_id"] == fifo.release_id(),
             "Return to the original workspace and compatible release.")
     if action not in ("cancel", "replay"):
-        require(db.now() < inv["expires_at"], "This investigation window has expired.")
+        require(inv["app_release"] == db.app_release(), "Open the original Guided application release.")
+        require(inv["created_at"] <= db.clock(session) < min(inv["expires_at"], launch["expires_at"]),
+                "This investigation is outside its approval window.")
     if action in ("preview", "calls"):
         saved = _request(session, inv, body, launch, root, save=action == "calls")
         if action == "preview":
@@ -158,7 +165,7 @@ def change(session, launch, action, key, body, request_key, *, root=None, ready)
     elif action == "cancel":
         _fields(body, "call_id")
         saved = db.get(session, db.calls, body["call_id"], key)
-        event = db.revoke(session, saved)
+        event = db.revoke(session, saved, expired=db.clock(session) >= saved["expires_at"])
     elif action == "revisions":
         _fields(body, "parent_id", "seed", "operations")
         require(not db.children(session, db.runs, key), "Execution already approved.")
@@ -183,7 +190,8 @@ def change(session, launch, action, key, body, request_key, *, root=None, ready)
     else:
         raise service.NotFound(action)
     if action not in ("cancel", "replay"):
-        require(db.now() < inv["expires_at"], "This investigation window has expired.")
+        require(inv["created_at"] <= db.clock(session) < min(inv["expires_at"], launch["expires_at"]),
+                "This investigation is outside its approval window.")
     db.record(session, key, event, saved["id"], key=request_key, request_hash=signature)
     return key
 
@@ -193,6 +201,10 @@ def read(session, key, *, root=None):
     inv = db.get(session, db.investigations, key)
     require(inv["mode"] == db.mode(session))
     calls = db.children(session, db.calls, key)
+    if any(call["state"] in db.PENDING for call in calls):
+        launch, at = db.fifo_runtime.current(), db.clock(session)
+        for call in calls:
+            call["state"] = db.current_state(call, inv, launch, at)
     proposals = db.children(session, db.proposals, key)
     runs = db.children(session, db.runs, key)
     feedback = db.children(session, db.feedback, key)

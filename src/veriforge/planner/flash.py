@@ -149,12 +149,23 @@ def _proposal(obj: dict, identity: dict, rehearsal: bool) -> dict:
     return decision(message.get("content"))
 
 
+def _reset_occupancies(rows: list[dict]) -> set[int]:
+    """Only occupied simultaneous resets with a subsequent observation count."""
+    after = validate_program(0, rows)
+    return {before for before, row in zip(after, rows[1:-1])
+            if before and row["reset"] and row["read"] and row["write"]}
+
+
 def decode(receipt: dict, previous: list[dict] | None = None) -> dict:
     """Caller must first fence request, release, mode and expected rehearsal bytes."""
     obj = _entity(receipt)
     body = obj if type(obj) is dict else {}
     identity = _identity(body)
-    usage = measure(body.get("usage"), identity["created"])
+    choices = body.get("choices")
+    has_output = receipt["http_status"] == 200 and type(choices) is list and any(
+        type(c) is dict and type(c.get("message")) is dict and c["message"].get("content")
+        for c in choices)
+    usage = measure(body.get("usage"), identity["created"], has_output=has_output)
     result = dict(status="rejected", reason="", proposal=None, usage=usage, identity=identity)
     if not receipt["complete"] or receipt["http_status"] is None:
         result.update(status="unknown", reason=receipt["reason"])
@@ -163,8 +174,7 @@ def decode(receipt: dict, previous: list[dict] | None = None) -> dict:
     elif receipt["reason"]:
         result.update(reason=receipt["reason"])
     else:
-        if previous is not None:
-            validate_program(0, previous)
+        prior = _reset_occupancies(previous) if previous is not None else set()
         try:
             p = _proposal(body, identity, receipt["mode"] == "rehearsal")
         except ValueError as error:
@@ -178,6 +188,8 @@ def decode(receipt: dict, previous: list[dict] | None = None) -> dict:
                 result.update(status="stop", proposal=p, reason=p["reason"])
             elif p["operations"] == previous:
                 result.update(status="repeated", proposal=p, reason="same_stimulus")
+            elif prior and _reset_occupancies(p["operations"]) <= prior:
+                result.update(status="repeated", proposal=p, reason="same_reset_occupancy")
             else:
                 result.update(status="accepted", proposal=p)
     return result

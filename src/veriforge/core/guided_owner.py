@@ -19,7 +19,7 @@ def seal():
         db.fence(session, sealing=True)
         rows = session.execute(select(db.calls).where(db.calls.c.state.in_(db.PENDING))).mappings().all()
         for call in rows:
-            state = db.revoke(session, call, expired=db.now() >= call["expires_at"])
+            state = db.revoke(session, call, expired=db.clock(session) >= call["expires_at"])
             db.record(session, call["investigation_id"], state, call["id"])
         return len(rows)
 
@@ -45,11 +45,11 @@ def _set(session, call, state, **values):
 def _validate(session, inv, call, root):
     preview = guided.render(session, inv, call["round"], call["feedback_id"], call["feedback_sha256"], root=root)
     _check(encoded(preview) == encoded(call["preview"]) and call["sha256"] == preview["sha256"])
-    guided_context.validate_body(preview["payload"], call["sha256"], call["round"])
+    guided_context.validate_body(preview["payload"], call["sha256"], call["round"], live=inv["mode"] == "live")
 
 
-def _eligible(inv, call):
-    return db.now() < min(inv["expires_at"], call["invoked_at"] + 100)
+def _eligible(session, inv, call):
+    return db.current_state(call, inv, fifo_runtime.current(), db.clock(session)) == "invoked"
 
 
 def _complete(session, inv, call, receipt, root):
@@ -70,7 +70,7 @@ def _complete(session, inv, call, receipt, root):
         _validate(session, inv, call, root)
     except (ValueError, service.Conflict, service.NotFound):
         state, reason = "unknown", "binding_changed"
-    if call["state"] != "invoked" or not _eligible(inv, call):
+    if not _eligible(session, inv, call):
         state, reason = "unknown", "late_receipt"
     if state in ("accepted", "stop", "repeated"):
         response_id = decoded["identity"]["id"]
@@ -88,21 +88,25 @@ def _complete(session, inv, call, receipt, root):
 def process(session, request, *, root=None):
     """Return only after the caller commits. A lost invocation acknowledgement is never replayed."""
     action = request["action"]
-    expected = {"action", "workspace_id", "generation", "release", "mode"}
-    _check(action in ("pending", "claim", "invoke", "active", "abort", "complete"))
+    expected = {"action", "workspace_id", "generation", "release", "app_release", "mode"}
+    _check(action in ("pending", "claim", "invoke", "active", "abort", "complete", "recover"))
     if action != "pending":
         expected.update(("call_id", "sha256"))
     if action not in ("pending", "claim"):
         expected.add("token")
-    if action == "complete":
+    if action in ("complete", "recover"):
         expected.add("receipt")
+    if action == "recover":
+        expected.add("original_generation")
     _check(request.keys() == expected and all(type(request[k]) is str for k in expected - {"receipt"}))
     db.fence(session)
     launch = fifo_runtime.current()
     _check(fifo.active(launch) and request["mode"] == db.mode(session)
            and request["release"] == fifo.release_id() and request["generation"] == launch["generation"]
+           and request["app_release"] == db.app_release() and db.clock(session) < launch["expires_at"]
            and request["workspace_id"] == launch["workspace_id"])
     if action == "pending":
+        db.expire(session, launch)
         query = select(db.calls).where(db.calls.c.state == "pending")
     else:
         query = select(db.calls).where(db.calls.c.id == request["call_id"],
@@ -110,25 +114,32 @@ def process(session, request, *, root=None):
     call = session.execute(query).mappings().one_or_none()
     if action == "pending" and call is None:
         return {"ok": True, "call": None}
-    _check(call is not None and call["generation"] == launch["generation"])
+    _check(call is not None and call["generation"] == request.get("original_generation", launch["generation"]))
     inv = db.get(session, db.investigations, call["investigation_id"])
     _check(inv["workspace_id"] == launch["workspace_id"] and inv["release_id"] == request["release"]
-           and inv["mode"] == request["mode"])
+           and inv["mode"] == request["mode"] and inv["app_release"] == request["app_release"])
     if "token" in expected:
         _check(call["owner_hash"] and secrets.compare_digest(call["owner_hash"], digest(request["token"].encode())))
     if action == "active":
-        return {"ok": True, "active": call["state"] == "invoked" and _eligible(inv, call)}
+        active = (_eligible(session, inv, call) and db.clock(session) < call["expires_at"]
+                  and not db.status(session)["held"])
+        return {"ok": True, "active": active}
     if action == "abort":
         _check(call["state"] in ("claimed", "invoked"))
         return _set(session, call, "unknown" if call["state"] == "invoked" else "cancelled")
-    if action == "complete":
+    if action in ("complete", "recover"):
         return _complete(session, inv, call, request["receipt"], root)
     _check(call["state"] == ("claimed" if action == "invoke" else "pending"))
     _validate(session, inv, call, root)
-    if db.now() >= min(call["expires_at"], inv["expires_at"]):
+    # The launcher creates the external reservation between claim and invoke.
+    # A live claim cannot use a slot reserved by an earlier sender or another workspace.
+    if action != "invoke":
+        _check(not db.status(session)["held"])
+    _check(fifo.active(launch))
+    at = db.clock(session)
+    if db.current_state(call, inv, launch, at) != call["state"]:
         _set(session, call, "expired")
         return {"ok": True, "call": None} if action == "pending" else {"ok": False, "error": "expired"}
-    _check(not db.status(session)["held"] and fifo.active(launch))
     if action == "pending":
         return {"ok": True, "call": _summary(call)}
     if action == "claim":
@@ -137,7 +148,7 @@ def process(session, request, *, root=None):
         return {**response, "call": _summary(call), "token": token}
     previous = list(session.scalars(select(db.calls.c.invocation).where(db.calls.c.invocation.is_not(None))))
     _check(len(previous) + 1 == call["round"])
-    return _set(session, call, "invoked", invoked_at=db.now(), invocation=call["round"])
+    return _set(session, call, "invoked", invoked_at=at, invocation=call["round"])
 
 
 def main():

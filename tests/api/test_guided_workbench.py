@@ -21,6 +21,7 @@ BASE = "/api/guided/investigations"
 ORIGIN = "http://127.0.0.1:49124"
 QUESTION = "Does synchronous reset clear a nonempty FIFO?"
 RELEASE = "sha256:" + "a" * 64
+APP_RELEASE = "e" * 40
 
 
 def _wave(stimulus, observed):
@@ -101,7 +102,7 @@ class Desk:
     def private(self, action, **fields):
         with self.sessions.begin() as session:
             request = dict(action=action, workspace_id="test-guided", generation="one",
-                           mode="rehearsal", release=RELEASE, **fields)
+                           mode="rehearsal", release=RELEASE, app_release=APP_RELEASE, **fields)
             return guided_owner.process(session, request, root=self.root)
 
     def invoke(self, grant):
@@ -152,6 +153,7 @@ def desk(db, tmp_path, monkeypatch):
     control.write_bytes(raw)
     monkeypatch.setenv("VF_SESSION_SHA256", runner.digest(raw))
     monkeypatch.setenv("VF_FIFO_RELEASE", RELEASE)
+    monkeypatch.setenv("VF_GUIDED_APP", APP_RELEASE)
     monkeypatch.setenv("VF_GUIDED_MODE", "rehearsal")
     monkeypatch.setattr(fifo_runtime, "CONTROL", control)
     monkeypatch.setattr(fifo_runtime, "readiness", lambda: dict(worker=True, simulator=True, queue=True, export=True))
@@ -167,7 +169,7 @@ def desk(db, tmp_path, monkeypatch):
         yield Desk(db, tmp_path, client)
 
 
-def test_round_trip_rehearsal_and_replay(desk):
+def test_round_trip_rehearsal_and_replay(desk, monkeypatch):
     inv = desk.settle(desk.grant(desk.create()))
     assert desk.count() == 0
     p = inv["proposals"][0]
@@ -183,6 +185,11 @@ def test_round_trip_rehearsal_and_replay(desk):
     facts = desk.send("feedback", revision=first["revision"], attempt_id=original["attempt_id"])
     assert facts["feedback"]["data"]["first_difference"] == {
         "cycle": 3, "requirement": "fifo.empty", "expected": True, "observed": False}
+    with monkeypatch.context() as old:
+        old.setenv("VF_GUIDED_APP", "a" * 40)
+        assert desk.read()["app_release"] == APP_RELEASE
+        desk.send("preview", revision=facts["revision"], round=2, feedback_id=facts["feedback"]["id"],
+                  feedback_sha256=facts["feedback"]["sha256"], status=409)
     desk.send("preview", revision=facts["revision"], round=2, feedback_id=facts["feedback"]["id"],
               feedback_sha256="x", status=409)
     second = desk.settle(desk.grant(facts))
@@ -192,6 +199,7 @@ def test_round_trip_rehearsal_and_replay(desk):
     assert child["round"] == 2 and child["stimulus_sha256"] != p["stimulus_sha256"]
     desk.send("run", revision=second["revision"], proposal_id=child["id"],
               plan_sha256=child["plan_sha256"], status=409)
+    monkeypatch.setenv("VF_GUIDED_APP", "b" * 40)
     replay = desk.send("replay", revision=second["revision"], attempt_id=original["attempt_id"],
                        plan_sha256=p["plan_sha256"])
     desk.execute(replay["runs"][1])
@@ -202,6 +210,7 @@ def test_round_trip_rehearsal_and_replay(desk):
     assert runner.digest(report.content) == final["report_sha256"] and len(report.content) == final["report_size"]
     assert "payload" not in report.text and "entity_b64" not in report.text and QUESTION not in report.text
     assert report.json()["checked"][1]["proof"]["publication"]["comparison"]["reproduced"]
+    assert report.json()["investigation"]["app_release"] == APP_RELEASE
     (desk.root / original["attempt_id"] / "dump.vcd").write_bytes(b"changed")
     assert desk.read()["runs"][0]["evidence_unavailable"]
     assert desk.client.get(desk.path + "/report").status_code == 409

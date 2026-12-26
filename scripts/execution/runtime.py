@@ -42,6 +42,8 @@ class StudyRuntime(Runtime):
         self.prefix = f"vf-{profile.slug}-" + self.owner
         self.record = profile.storage / "Registry" / (self.owner + ".json")
         self.control = self.record.parent / self.owner / "control"
+        if profile == GUIDED:
+            self.authority = profile.storage / "Budget" / "group-08-s1"
         self.policy = self.record.parent / self.owner / "policy"
         self.artifacts = self.root / "artifacts"
 
@@ -60,10 +62,12 @@ class StudyRuntime(Runtime):
         if role in ("broker", "simulator"):
             return {"broker" if role == "broker" else "rpc": True}
         return {"socket": False, "control": False, "artifacts": role == "worker",
-                **({"rpc": False, "broker": False} if role == "worker" else {})}
+                **({"rpc": False, "broker": False} if role == "worker" else {}),
+                **({"authority": False} if self.profile == GUIDED and role == "api"
+                   and self.state["mode"] == "live" else {})}
 
     def _mount(self, name, writable):
-        bind = name in {"control", "artifacts"}
+        bind = name in {"control", "artifacts", "authority"}
         source = getattr(self, name) if bind else self.prefix + "-" + name
         return ["--mount", f"type={'bind' if bind else 'volume'},source={source},target=/{name}"
                 + ("" if bind else ",volume-nocopy") + ("" if writable else ",readonly")]
@@ -97,13 +101,14 @@ class StudyRuntime(Runtime):
         if role in ("api", "worker"):
             require("VF_SESSION_SHA256=" + self.state["session_pin"] in conf["Env"], "Wrong study generation.")
         if self.profile == GUIDED and role == "api":
-            require("VF_GUIDED_MODE=" + self.state["mode"] in conf["Env"], "Incorrect Guided mode.")
+            require("VF_GUIDED_MODE=" + self.state["mode"] in conf["Env"] and
+                    "VF_GUIDED_APP=" + self.release["head"] in conf["Env"], "Incorrect Guided mode.")
         mounts = {m["Destination"]: m for m in obj["Mounts"] if m["Type"] != "tmpfs"}
         require(set(mounts) == {"/" + name for name in self._mounts(role)}, "Unexpected study mount.")
         for name, writable in self._mounts(role).items():
             m = mounts["/" + name]
             expected = (m["Type"] == "bind" and _bind_matches(m["Source"], getattr(self, name))
-                        if name in {"control", "artifacts"} else
+                        if name in {"control", "artifacts", "authority"} else
                         m["Type"] == "volume" and m["Name"] == self.prefix + "-" + name)
             require(expected and m["RW"] == writable, "Study role storage mismatch.")
         return obj
@@ -142,7 +147,8 @@ class StudyRuntime(Runtime):
             else:
                 args += ["-p", f"127.0.0.1:{self.state['port']}:8000"]
                 if self.profile == GUIDED:
-                    args += ["-e", "VF_GUIDED_MODE=" + self.state["mode"]]
+                    args += ["-e", "VF_GUIDED_MODE=" + self.state["mode"],
+                             "-e", "VF_GUIDED_APP=" + self.release["head"]]
                 command = ["python", "-m", self.profile.api]
         self.state["services"][role] = {"id": None, "operation": op}
         self.persist()
@@ -184,6 +190,10 @@ class StudyRuntime(Runtime):
         require(not (compute and self.profile == GUIDED and self.state.get("snapshot")),
                 "Restored Guided workspaces are read-only. Select the original to run studies.")
         self.verify_install(compute)
+        if self.profile == GUIDED:
+            from guided.privacy import private_storage
+            local_path(self.authority).mkdir(parents=True, exist_ok=True)
+            private_storage(GUIDED.storage, self.record.parent, self.control, self.authority)
         if self.state["services"].get("api"):
             require(self.state["compute"] == compute, "Stop the current session before switching execution mode.")
             return self.probe()
@@ -234,6 +244,8 @@ class StudyRuntime(Runtime):
         require(self.sql(f"SELECT count(*) FROM pg_stat_activity WHERE usename IN ({writers})") == "0",
                 "Study writer still connected.")
         if guided:
+            from guided.privacy import verify_roles
+            verify_roles(self)
             self.admin("seal-guided")
         if self.sql(self.count) != "0":
             self.admin("revoke")

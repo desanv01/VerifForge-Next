@@ -39,7 +39,7 @@ export function UsagePanel({call:c,change,now}:{call:Call;change:Change;now:numb
   return <section className="fx-stack g-call">
     <div className="iv-row"><h3>Request {c.round} · {model}</h3><strong role="status">{mode}</strong></div>
     {active && <>
-      {!expired && c.state === 'pending' && <p>In the Windows launcher choose <strong>G → M</strong>. Match the request ID and digest before confirming. Enter a key only in the protected launcher prompt. Without a key, cancel here and use a manual investigation.</p>}
+      {!expired && c.state === 'pending' && <p>In the Windows launcher choose <strong>G → M</strong>. Match the request ID and digest before confirming. Leave at least 100 seconds on the grant for a live request. Enter a key only in the protected launcher prompt. Without a key, cancel here and use a manual investigation.</p>}
       <Facts rows={[['Request',c.id],['SHA-256',c.sha256],['Invoke by',time(c.expires_at)]]}/>
       <div><button disabled={busy || scope.capabilities.queue === 'disabled'} onClick={() => set(true)}>Cancel request</button></div>
     </>}

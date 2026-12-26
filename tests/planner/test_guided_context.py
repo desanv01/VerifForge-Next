@@ -68,6 +68,17 @@ def test_feedback_permitted_only_whole_and_reproducible():
     assert p["prompt_sha256"] != first["prompt_sha256"]
 
 
+@pytest.mark.parametrize("feedback", [None, checked()])
+def test_only_exact_approved_question_may_leave_live_host(feedback):
+    number = 1 if feedback is None else 2
+    approved = ctx.preview(QUESTION, feedback)
+    ctx.validate_body(approved["payload"], approved["sha256"], number, live=True)
+    edited = ctx.preview(QUESTION.lower(), feedback)
+    ctx.validate_body(edited["payload"], edited["sha256"], number)
+    with pytest.raises(ValueError):
+        ctx.validate_body(edited["payload"], edited["sha256"], number, live=True)
+
+
 @pytest.mark.parametrize("change", [
     {"execution_status": "timeout"}, {"verdict": "pass_within_scope"}, {"first_difference": None},
     {"coverage": {"cycles": 4, "occupied_reset": True}}, {"coverage": {"cycles": 4, "occupied_reset": 0}},
