@@ -112,6 +112,7 @@ def process(ws, machine=False):
             print("Round", call["round"], "  Request", call["id"], "  UTF-8 bytes", len(body))
             print(call["body"])
             print("SHA-256", call["sha256"])
+            print("Confirm the question contains no confidential or identifying data.")
             if input("Compare with the browser. Type SEND to approve this request only: ") != "SEND":
                 return {"state": "No submission. Cancel in the browser or allow the grant to expire."}
 
@@ -129,6 +130,7 @@ def process(ws, machine=False):
             nonlocal started
             require(not started and time.time() < min(call["expires_at"], current["expires_at"]),
                     "The one-use grant expired or was consumed.")
+            require(sender_pins(ROOT) == ws.release["sender"], "Sender changed since preview.")
             started = True
             if live:
                 _reserve(ledger, record)
