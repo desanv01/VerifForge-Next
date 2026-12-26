@@ -1,0 +1,14 @@
+# Arithmetic-only simulator entry point. The existing runner uses the RTL process helpers.
+ARG BASE
+FROM ${BASE}
+WORKDIR /app
+ENV PATH="/opt/app-venv/bin:${PATH}" PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY src/veriforge/__init__.py src/veriforge/
+COPY src/veriforge/contracts src/veriforge/contracts
+COPY src/veriforge/rtl src/veriforge/rtl
+COPY src/veriforge/arithmetic src/veriforge/arithmetic
+COPY src/veriforge/core/__init__.py src/veriforge/core/arithmetic_transport.py src/veriforge/core/arithmetic_profile.py src/veriforge/core/
+COPY targets/arithmetic targets/arithmetic
+ENTRYPOINT []
+USER 1000:1000
+CMD ["python", "-m", "veriforge.core.arithmetic_transport"]
