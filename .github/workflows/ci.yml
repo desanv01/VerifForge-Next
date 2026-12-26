@@ -24,6 +24,7 @@ jobs:
       arithmetic: ${{ steps.paths.outputs.arithmetic }}
       axi_lite: ${{ steps.paths.outputs.axi_lite }}
       fifo: ${{ steps.paths.outputs.fifo }}
+      guided: ${{ steps.paths.outputs.guided }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +45,7 @@ jobs:
           def classify(paths, force=False):
               shared = force or any(p.startswith('.github/workflows/') for p in paths)
               python = shared or any(
-                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/', 'scripts/daily/', 'scripts/execution/'))
+                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/', 'scripts/daily/', 'scripts/execution/', 'scripts/guided/'))
                   or p in ('pyproject.toml', 'uv.lock', 'alembic.ini', 'compose.daily.yaml',
                            'VerifForge-Next.cmd', 'scripts/veriforge.py', 'scripts/veriforge.ps1') for p in paths)
               web = shared or any(p.startswith('apps/web/') for p in paths)
@@ -71,7 +72,14 @@ jobs:
                                 'scripts/execution/', 'scripts/daily/'))
                   or p in ('pyproject.toml', 'uv.lock', 'infra/rtl/Dockerfile', 'scripts/veriforge.py',
                            'scripts/check_axi_lite_linux.py', 'scripts/ci_axi_application.py', '.gitattributes') for p in paths)
-              return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic, 'axi_lite': axi_lite}
+              guided = fifo or any(
+                  p.startswith(('src/veriforge/core/', 'src/veriforge/api/', 'src/veriforge/planner/',
+                                'scripts/guided/', 'scripts/daily/', 'infra/app/', 'migrations/',
+                                'apps/web/src/workbench/guided/', 'tests/acceptance/test_guided'))
+                  or p in ('scripts/check_guided_fifo.py', 'scripts/ci_guided_fifo.py',
+                           'scripts/ci_guided_fifo.sh', '.gitattributes') for p in paths)
+              return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic,
+                      'axi_lite': axi_lite, 'guided': guided}
 
           base = os.environ.get('BASE_SHA', '')
           head = os.environ['HEAD_SHA']
@@ -254,10 +262,23 @@ jobs:
       - if: always()
         run: docker rm -f veriforge-ci-axi-lite >/dev/null 2>&1 || true
 
+  guided:
+    name: Guided FIFO (PostgreSQL, RQ, scripted HTTP and Verilator)
+    needs: changes
+    if: needs.changes.outputs.guided == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise isolated Guided FIFO on the current schema
+        run: bash scripts/ci_guided_fifo.sh
+
   gate:
     name: CI gate
     if: always()
-    needs: [changes, python, web, fifo, arithmetic, axi_lite]
+    needs: [changes, python, web, fifo, arithmetic, axi_lite, guided]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -274,7 +295,7 @@ jobs:
           if results['changes']['result'] != 'success':
               raise SystemExit('Change selection failed')
           selected = results['changes'].get('outputs', {})
-          for name in ('python', 'web', 'fifo', 'arithmetic', 'axi_lite'):
+          for name in ('python', 'web', 'fifo', 'arithmetic', 'axi_lite', 'guided'):
               if selected.get(name) not in ('true', 'false'):
                   raise SystemExit('A selection output is missing')
               if selected[name] == 'true' and results[name]['result'] != 'success':

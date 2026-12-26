@@ -38,3 +38,4 @@ scripts/guided/*.py text eol=lf
 src/veriforge/planner/flash.py text eol=lf
 src/veriforge/planner/guided_context.py text eol=lf
 src/veriforge/planner/usage.py text eol=lf
+scripts/ci_guided_fifo.sh text eol=lf
