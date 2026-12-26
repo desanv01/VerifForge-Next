@@ -21,6 +21,7 @@ jobs:
     outputs:
       python: ${{ steps.paths.outputs.python }}
       web: ${{ steps.paths.outputs.web }}
+      arithmetic: ${{ steps.paths.outputs.arithmetic }}
       fifo: ${{ steps.paths.outputs.fifo }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +56,14 @@ jobs:
                            'tests/acceptance/test_rtl_acceptance.py', 'src/veriforge/core/artifacts.py',
                            'src/veriforge/core/worker.py', 'src/veriforge/core/service.py',
                            'scripts/veriforge.py', 'infra/app/Dockerfile.execution') for p in paths)
-              return {'python': python, 'web': web, 'fifo': fifo}
+              arithmetic = shared or any(
+                  p.startswith(('src/veriforge/arithmetic/', 'src/veriforge/core/', 'src/veriforge/rtl/',
+                                'src/veriforge/contracts/', 'src/veriforge/adapters/', 'src/veriforge/api/',
+                                'src/veriforge/evidence/', 'infra/app/', 'targets/arithmetic/', 'tests/arithmetic/',
+                                'scripts/execution/', 'scripts/daily/'))
+                  or p in ('pyproject.toml', 'uv.lock', 'infra/rtl/Dockerfile', 'scripts/veriforge.py',
+                           'scripts/check_arithmetic_linux.py') for p in paths)
+              return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic}
 
           base = os.environ.get('BASE_SHA', '')
           head = os.environ['HEAD_SHA']
@@ -181,10 +189,37 @@ jobs:
         if: always()
         run: docker rm -f veriforge-ci-fifo >/dev/null 2>&1 || true
 
+  arithmetic:
+    name: Real Linux arithmetic smoke
+    needs: changes
+    if: needs.changes.outputs.arithmetic == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker build --tag veriforge-rtl:ci --file infra/rtl/Dockerfile .
+        timeout-minutes: 8
+      - name: Check reference, truncation and latency on real Verilator
+        timeout-minutes: 8
+        run: |
+          test "$(id -u)" -ne 0
+          docker run --pull never --rm --name veriforge-ci-multiplier \
+            --user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 --memory 2g --cpus 2 \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE}/src,target=/workspace/src,readonly" \
+            --mount "type=bind,source=${GITHUB_WORKSPACE}/targets/arithmetic,target=/workspace/targets/arithmetic,readonly" \
+            --mount "type=bind,source=${GITHUB_WORKSPACE}/scripts/check_arithmetic_linux.py,target=/workspace/check.py,readonly" \
+            --entrypoint python veriforge-rtl:ci -B /workspace/check.py
+      - if: always()
+        run: docker rm -f veriforge-ci-multiplier >/dev/null 2>&1 || true
+
   gate:
     name: CI gate
     if: always()
-    needs: [changes, python, web, fifo]
+    needs: [changes, python, web, fifo, arithmetic]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -201,12 +236,12 @@ jobs:
           if results['changes']['result'] != 'success':
               raise SystemExit('Change selection failed')
           selected = results['changes'].get('outputs', {})
-          for name in ('python', 'web', 'fifo'):
+          for name in ('python', 'web', 'fifo', 'arithmetic'):
               if selected.get(name) not in ('true', 'false'):
                   raise SystemExit('A selection output is missing')
               if selected[name] == 'true' and results[name]['result'] != 'success':
                   raise SystemExit('A selected check did not succeed')
           if any(job['result'] not in ('success', 'skipped') for job in results.values()):
               raise SystemExit('A selected check failed or was cancelled')
-          print('Live Meta, live Vivado, arithmetic HDL and full runtime integrations are outside this gate.')
+          print('Live Meta, live Vivado and full runtime integrations are outside this gate.')
           PY

@@ -1,0 +1,41 @@
+"""Real Linux arithmetic smoke. CI allowance is independent of installed repair limits."""
+import json
+from pathlib import Path
+import tempfile
+
+from veriforge.arithmetic import oracle
+from veriforge.arithmetic.runner import directed_experiment, run_experiment
+from veriforge.contracts import AttemptResult
+
+
+def main():
+    for fixture, expected in (
+        ("multiplier_correct", None),
+        ("multiplier_data_bug", ("ARITH_PRODUCT", 6, "65025", "1")),
+        ("multiplier_latency_bug", ("ARITH_LATENCY", 2, "False", "True")),
+    ):
+        experiment = directed_experiment(fixture)
+        plan = experiment.model_copy(update={
+            "budget": experiment.budget.model_copy(update={"wall_time_seconds": 120.0})})
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            result = run_experiment(plan, folder)
+            print(fixture, result.execution_status, result.verdict, result.usage, flush=True)
+            if (result.execution_status != "completed" or result.usage.cycles != 15 or not result.identity
+                    or result.verdict != ("design_mismatch" if expected else "pass_within_scope")
+                    or result != AttemptResult.model_validate_json((folder / "result.json").read_bytes())):
+                raise SystemExit("Missing or unexpected real simulator result")
+            stimulus = json.loads((folder / "stimulus.json").read_bytes())
+            observed = json.loads((folder / "observed.json").read_bytes())
+            diff = oracle.compare(oracle.expected_trace(stimulus), observed)
+            actual = None if not diff else (diff["requirement"], diff["cycle"],
+                                             str(diff["expected"]), str(diff["observed"]))
+            sig = result.failure_signature
+            signature = None if not sig else (sig.requirement_id, sig.first_cycle, sig.expected, sig.observed)
+            if (stimulus != oracle.expand(plan) or actual != expected or signature != expected
+                    or not (folder / "dump.vcd").stat().st_size):
+                raise SystemExit("Arithmetic witness, signature or waveform disagrees")
+
+
+if __name__ == "__main__":
+    main()
