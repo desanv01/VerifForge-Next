@@ -45,3 +45,23 @@ def test_cross_profile_marker_rejected(tmp_path, profile):
     marker = {"id": "b" * 32, "format": other.slug + ".v1"}
     with patch.object(workspace, "read", return_value=marker), pytest.raises(launcher.Hold):
         workspace.select(tmp_path, profile)
+
+@pytest.mark.parametrize("marker", ["workspace.json", "arithmetic.json", "fifo.json"])
+def test_recorded_workspace_cannot_nest_in_studies(tmp_path, marker):
+    from daily.workspace import register
+    (tmp_path / marker).write_text("{}")
+    with pytest.raises(launcher.Hold, match="separate folder"):
+        register(tmp_path / "child", "no engine")
+
+
+def test_worker_monotonic_health_is_independent_of_shared_readback(monkeypatch):
+    import time
+    from veriforge.core import arithmetic_runtime as runtime
+    t = time.monotonic()
+    ready = dict(worker=True, queue=True, simulator=True, export=True)
+    monkeypatch.setattr(runtime, "current", lambda: {"compute": True})
+    monkeypatch.setattr(runtime, "_worker_deadline", t + 100)
+    monkeypatch.setattr(runtime, "_worker_probe", (t, ready))
+    assert runtime.readiness() == ready
+    monkeypatch.setattr(runtime, "_worker_probe", (t - 8, ready))
+    assert not any(runtime.readiness().values())

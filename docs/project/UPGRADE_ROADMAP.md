@@ -1,5 +1,9 @@
 # VerifForge Next upgrade roadmap
 
+## Arithmetic studies
+
+[Group 06](https://github.com/desanv01/VerifForge-Next/pull/94) adds a [paired multiplier workspace](ARITHMETIC_STUDIES.md) with a durable six-case repair job, independent cycle and waveform checks, verified reports, linked replay and selected-attempt ZIPs. Execution is limited to the two reviewed unsigned 8-bit multiplier configurations with two cycles of latency. AXI-Lite requires separate planning and approval.
+
 ## Live FIFO studies
 
 [Group 05](https://github.com/desanv01/VerifForge-Next/pull/93) adds an [execution workspace](FIFO_STUDIES.md) beside the recorded reader. It supports one depth-four, eight-bit FIFO configuration, two reviewed variants, editable stimulus up to 100 cycles, an independent oracle, exact replay, sampled timing, VCD retrieval and selected-attempt ZIP verification. The database and artifact directory persist across Stop and Open. History works without the queue and simulator. Arithmetic repair, AXI-Lite and wider data recovery have separate acceptance criteria.

@@ -314,3 +314,23 @@ def test_transport_framing_rejects_duplicate_keys_and_oversize():
         left.sendall(struct.pack("!I", 129))
         with pytest.raises(ValueError):
             transport._receive(right, 128)
+
+def test_windows_share_exclusive_publication_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(transport, "_sync", lambda directory: None)
+    stage = tmp_path / ".pending"
+    stage.mkdir()
+    files = {"a": b"first", "b": b"second"}
+    for name, data in files.items():
+        (stage / name).write_bytes(data)
+    target = tmp_path / "final"
+    cancelled = Event()
+    cancelled.set()
+    with pytest.raises(InterruptedError):
+        transport._reserve_and_copy(stage, target, files, cancelled)
+    assert not list(target.iterdir()) and stage.exists()
+    with pytest.raises(FileExistsError):
+        transport._reserve_and_copy(stage, target, files, Event())
+    success = tmp_path / "second"
+    transport._reserve_and_copy(stage, success, files, Event())
+    assert not stage.exists()
+    assert {file.name: file.read_bytes() for file in success.iterdir()} == files
