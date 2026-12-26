@@ -1,4 +1,5 @@
 """Exercise actual paired HTTP + RQ using a local two-response fixture in a networkless API container."""
+import asyncio
 import base64
 import hashlib
 from http.client import HTTPConnection
@@ -19,6 +20,7 @@ from zipfile import ZipFile
 
 ROOT = "guided/investigations"
 QUESTION = "Does reset clear a nonempty FIFO when read and write are asserted together?"
+OWNER = (sys.executable, "-B", "-m", "veriforge.core.guided_owner")
 
 
 def sha(data):
@@ -145,6 +147,34 @@ def scripted(call):
         return flash.capture(call["sha256"], data, 200, mode="rehearsal", complete=True)
 
 
+async def check_owner_channel(context, call):
+    """Each committed read must flush before the next command, while stdin is still open."""
+    frame = json.dumps(dict(context, action="pending"), allow_nan=False).encode() + b"\n"
+    assert len(frame) <= 400000 and call is not None
+    child = await asyncio.create_subprocess_exec(*OWNER, "--channel", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        async with asyncio.timeout(20):
+            for _ in range(2):
+                assert child.returncode is None
+                child.stdin.write(frame)
+                await child.stdin.drain()
+                line = await child.stdout.readline()
+                assert line.endswith(b"\n") and json.loads(line) == {"ok": True, "call": call}
+            child.stdin.close()
+            extra = await child.stdout.read(1)
+            assert not extra
+            status = await child.wait()
+            assert status == 0
+    finally:
+        if child.returncode is None:
+            try:
+                child.kill()
+            except ProcessLookupError:
+                pass
+            await child.stdout.read()
+            await child.wait()
+
+
 def owner(launch, preview, number):
     context = dict(mode="rehearsal", app_release=os.environ["VF_GUIDED_APP"],
                    workspace_id=launch["workspace_id"], generation=launch["generation"],
@@ -152,14 +182,15 @@ def owner(launch, preview, number):
 
     def private(action, ok=True, **fields):
         request = dict(context, action=action, **fields)
-        response = subprocess.run([sys.executable, "-B", "-m", "veriforge.core.guided_owner"],
-                                  input=json.dumps(request).encode(), stdout=subprocess.PIPE, check=True, timeout=20)
+        response = subprocess.run(OWNER, input=json.dumps(request).encode(), stdout=subprocess.PIPE,
+                                  check=True, timeout=20)
         result = json.loads(response.stdout)
         assert result["ok"] is ok, action
         return result
 
     call = private("pending")["call"]
     assert call["round"] == number and call["body"] == preview["payload"]
+    asyncio.run(check_owner_channel(context, call))
     binding = {"call_id": call["id"], "sha256": preview["sha256"]}
     token = private("claim", **binding)["token"]
     private("claim", False, **binding)

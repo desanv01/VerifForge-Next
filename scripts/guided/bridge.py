@@ -11,11 +11,12 @@ import sys
 import time
 from pathlib import Path
 
-from daily.support import Hold, cli, digest, exclusive, local_path, read, require
+from daily.support import Hold, digest, exclusive, local_path, read, require
 from execution.profile import GUIDED
+from .channel import OwnerChannel
 
 SOURCES = ("scripts/guided/owner.py", "scripts/guided/__init__.py", "scripts/guided/bridge.py",
-           "scripts/guided/privacy.py",
+           "scripts/guided/privacy.py", "scripts/guided/channel.py",
            "src/veriforge/planner/flash.py", "src/veriforge/planner/guided_context.py",
            "src/veriforge/planner/usage.py")
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,15 +92,13 @@ def process(ws, machine=False):
     def private(action, **fields):
         wire = json.dumps(dict(context, action=action, **fields), allow_nan=False).encode()
         require(len(wire) <= 384 * 1024, "Owner receipt exceeds the transfer bound.")
-        raw = cli("exec", "-i", "--user", "4:70", api["Id"], "/opt/app-venv/bin/python",
-                  "-B", "-m", "veriforge.core.guided_owner", data=wire, limit=12 if action == "active" else 40,
-                  step="Settle Guided grant. Check history before taking any further action")
+        raw = channel.exchange(wire, timeout=12 if action == "active" else 60)
         require(len(raw) < 32768, "Invalid grant response.")
         response = json.loads(raw)
         require(response.get("ok") is True, "Grant held or expired. Refresh the investigation.")
         return response
 
-    with exclusive(GUIDED.storage / "Locks" / "foreground", wait=0):
+    with exclusive(GUIDED.storage / "Locks" / "foreground", wait=0), OwnerChannel(api["Id"]) as channel:
         # Spool only a bounded, filtered response and the *spent* owner token.
         # This folder is never mounted into a job, included in an export or
         # considered an authorization. Recovery always precedes a new request.

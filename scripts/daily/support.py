@@ -90,13 +90,17 @@ def exclusive(path, wait=90):
             msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def invoke(args, *, step, data=None, env=None, limit=40, cwd=ROOT):
-    # Suppress raw outputs even on error. Some tools echo environment and query values.
-    clean = {k: v for k, v in os.environ.items() if k.upper() in {
+def clean_environment():
+    return {k: v for k, v in os.environ.items() if k.upper() in {
         "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE",
         "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "PROGRAMFILES", "TEMP", "TMP",
         "COMSPEC", "HOMEDRIVE", "HOMEPATH", "OS", "NUMBER_OF_PROCESSORS",
     }}
+
+
+def invoke(args, *, step, data=None, env=None, limit=40, cwd=ROOT):
+    # Suppress raw outputs even on error. Some tools echo environment and query values.
+    clean = clean_environment()
     try:
         result = subprocess.run(args, input=data or b"", capture_output=True,
                                 env={**clean, **(env or {})}, cwd=cwd, timeout=limit)

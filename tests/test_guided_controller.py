@@ -128,3 +128,41 @@ def test_privilege_drift_invalidates_the_controller_check():
     roles.add(("vf_api", "SELECT", "guided_calls", "receipt", False))
     with pytest.raises(Hold):
         privacy.verify_roles(ws)
+
+
+def test_one_private_child_for_multiple_committed_local_checks(monkeypatch):
+    from guided import channel
+    import subprocess
+    launch = subprocess.Popen
+    starts = []
+
+    def echo(cmd, **kw):
+        starts.append(cmd)
+        assert cmd[-1] == "--channel" and "EXCLUDED_TEST_VALUE" not in kw["env"]
+        return launch([sys.executable, "-I", "-u", "-c",
+                       "import sys\nfor line in sys.stdin.buffer: sys.stdout.buffer.write(line)"], **kw)
+
+    monkeypatch.setenv("EXCLUDED_TEST_VALUE", "excluded")
+    with patch.object(channel.shutil, "which", return_value="docker.exe"), patch.object(channel.subprocess, "Popen", echo):
+        with channel.OwnerChannel("test") as pipe:
+            for action in (b"pending", b"claim", b"invoke", b"active", b"active", b"complete"):
+                assert pipe.exchange(action, timeout=5) == action
+            with pytest.raises(Hold):
+                pipe.exchange(b"a\nb", timeout=1)
+        assert pipe.child.returncode == 0 and len(starts) == 1
+
+
+@pytest.mark.parametrize("code", ["import time; time.sleep(20)", "print('x'*33000)", "print('x',end='')"])
+def test_failed_channel_is_never_reused(code):
+    from guided import channel
+    import subprocess
+    launch = subprocess.Popen
+    with patch.object(channel.shutil, "which", return_value="docker.exe"), patch.object(
+        channel.subprocess, "Popen", lambda cmd, **kw: launch([sys.executable, "-I", "-c", code], **kw)
+    ):
+        with channel.OwnerChannel("test") as pipe:
+            with pytest.raises(Hold):
+                pipe.exchange(b"pending", timeout=0.5)
+            with pytest.raises(Hold):
+                pipe.exchange(b"pending", timeout=5)
+        assert pipe.child.poll() is not None

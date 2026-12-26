@@ -1,4 +1,4 @@
-"""Private, one-message stdin/stdout protocol. No network, key or browser interface."""
+"""Private, transaction-per-message stdin/stdout protocol. No network, key or browser interface."""
 from __future__ import annotations
 
 import json
@@ -153,18 +153,36 @@ def process(session, request, *, root=None):
 
 def main():
     try:
-        raw = sys.stdin.buffer.read(400001)
-        _check(len(raw) <= 400000)
-        request = strict_json(raw)
+        channel = sys.argv[1:] == ["--channel"]
+        _check(channel or not sys.argv[1:])
         url = "postgresql+psycopg://vf_api@/veriforge?host=/socket"
         _check(database.database_url() == url)
         engine = database.make_engine(url.replace("vf_api@", "vf_guided@"))
-        with database.session_factory(engine).begin() as session:
-            result = process(session, request)
-            _check(fifo_runtime.enabled())
+        sessions = database.session_factory(engine)
+        if channel:
+            # Linux container only. Also bound a detached owner if its client dies.
+            import signal
+            signal.alarm(390)
+        while True:
+            if channel:
+                raw = sys.stdin.buffer.readline(400002)
+                if not raw:
+                    return
+                _check(raw.endswith(b"\n"))
+                raw = raw[:-1]
+            else:
+                raw = sys.stdin.buffer.read(400001)
+            _check(len(raw) <= 400000)
+            request = strict_json(raw)
+            # No open transaction during user input or a provider exchange.
+            with sessions.begin() as session:
+                result = process(session, request)
+                _check(fifo_runtime.enabled())
+            print(json.dumps(result, allow_nan=False, separators=(",", ":")), flush=True)
+            if not channel or result.get("ok") is not True:
+                return
     except Exception:
-        result = {"ok": False, "error": "refused"}
-    print(json.dumps(result, allow_nan=False, separators=(",", ":")))
+        print('{"ok":false,"error":"refused"}', flush=True)
 
 
 if __name__ == "__main__":

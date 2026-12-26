@@ -218,7 +218,7 @@ class StudyRuntime(Runtime):
             for role in ("broker", "simulator", "worker"):
                 self._start(role)
             # A real worker publication must cross the same read-only API mount.
-            for _ in range(60):
+            for _ in range(180):
                 try:
                     ready = read(self.artifacts / f".{self.profile.adapter}-ready")
                     if ready["generation"] == session["generation"] and all(
@@ -230,7 +230,7 @@ class StudyRuntime(Runtime):
             else:
                 raise Hold("Study worker or simulator unavailable. Use Stop, check Docker resources and retry.")
         self._start("api")
-        result = self.probe(45)
+        result = self.probe(150)
         if compute:
             require(cli("exec", self.state["services"]["api"]["id"], "python", "-c",
                         f"from {self.profile.worker} import readiness; print(all(readiness().values()))")
@@ -275,7 +275,7 @@ class StudyRuntime(Runtime):
         # admission. Keep the existing deadline and the same worker generation.
         self.stop_role("api")
         self._start("api")
-        result = self.probe(45)
+        result = self.probe(150)
         (self.control / "drain").unlink(missing_ok=True)
         return result
 
