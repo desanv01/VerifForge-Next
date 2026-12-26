@@ -25,7 +25,7 @@ export function FifoWorkbench() {
   return <PairedWorkbench Profile={Desk} title="FIFO studies"/>
 }
 
-export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Session>; title:string }) {
+export function PairedWorkbench({ Profile,title,disconnected }: { Profile:ComponentType<Session>; title:string; disconnected?:string }) {
   const [session,set] = useState<Session>()
   const [pair,offer] = useState<Scope>()
   const [error,report] = useState('')
@@ -128,6 +128,7 @@ export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Sessi
         </form><p className="muted">Five incorrect attempts lock pairing.</p></> :
         error ? <><h1>Reconnect required</h1><p role="alert">{error}</p>
           {localRecovery && !!verified.current && <p>Last verified {new Date(verified.current * 1000).toLocaleString()}. A disconnected tab does not cancel work. Check History after pairing.</p>}
+          {!!verified.current && disconnected && <p>{disconnected}</p>}
           <button className="primary" onClick={() => void open()}>Reconnect</button></> :
           <p role="status">Checking workspace access…</p>}
     </section></main>

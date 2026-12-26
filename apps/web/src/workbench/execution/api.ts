@@ -5,9 +5,12 @@ import type { BlobRef, Campaign, Comparison, Events, Preview, Project, Scope, Su
 const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="veriforge-' + name + '"]')?.content
 const arithmetic = () => meta('profile') === 'arithmetic'
 const axiLite = () => meta('profile') === 'axi_lite'
+const guided = () => meta('profile') === 'guided'
 const axiSession = () => JSON.stringify([meta('workspace'),meta('generation'),meta('release')])
-const proofKey = () => axiLite() ? 'veriforge.axi_lite.' + axiSession() : 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
-const preferenceKey = (key:string) => axiLite() ? 'vf.axi_lite.1.' + meta('release') + '.' + meta('workspace') + '.' + key :
+const proofKey = () => guided() ? 'veriforge.guided.' + axiSession() :
+  axiLite() ? 'veriforge.axi_lite.' + axiSession() : 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
+const preferenceKey = (key:string) => guided() ? 'vf.guided.1.' + meta('workspace') + '.' + key :
+  axiLite() ? 'vf.axi_lite.1.' + meta('release') + '.' + meta('workspace') + '.' + key :
   (arithmetic() ? 'vf.arithmetic.1.' + meta('release') + '.' : 'vf.fifo.1.') + meta('workspace') + '.' + key
 let memory: { key: string; value: string } | undefined
 function proof() {
@@ -40,7 +43,7 @@ async function request(path: string, session: AbortSignal, csrf?: string, option
   const zip = body instanceof Blob
   // Verification can re-open multiple evidence sets on a Windows bind mount.
   // This only bounds the HTTP wait. The native and job clocks are independent.
-  const evidence = (arithmetic() || axiLite()) && /^\/(attempts|campaigns|repairs|exports)\//.test(path)
+  const evidence = (arithmetic() || axiLite() || guided()) && /^\/(attempts|campaigns|repairs|exports|guided)\//.test(path)
   const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(evidence ? 120000 : zip ? 30000 : 15000)])
   const tab = proof()
   const headers: Record<string,string> = {}
@@ -128,7 +131,8 @@ export class Client {
   async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string,
                   recoverTimeout?: () => Promise<T>) {
     const hash = await sha256(new TextEncoder().encode(JSON.stringify(confirmation ? [path,body,confirmation] : [path,body])).buffer)
-    const keyName = axiLite() ? 'vf.axi_lite.request.' + axiSession() + '.' + hash :
+    const keyName = guided() ? 'vf.guided.request.' + axiSession() + '.' + hash :
+      axiLite() ? 'vf.axi_lite.request.' + axiSession() + '.' + hash :
       (arithmetic() ? 'vf.arithmetic.request.' : 'vf.request.') + this.session.workspace_id + '.' + hash
     let key = pending.get(keyName)
     try { key ??= sessionStorage.getItem(keyName) ?? undefined } catch { /* Optional. */ }
@@ -189,10 +193,11 @@ export class Client {
     return c
   }
 
-  async binary(path: string, mime: string, expected: BlobRef | null, signal: AbortSignal) {
+  async binary(path: string, mime: string, expected: BlobRef | null, signal: AbortSignal, filename?: string) {
     const response = await this.fetch(path,{signal})
     const h = response.headers, sha = h.get('X-Content-SHA256'), length = h.get('content-length')
     requireMatch(response.status === 200 && h.get('content-type')?.split(';')[0] === mime &&
+      (!filename || h.get('content-disposition') === 'attachment; filename="' + filename + '"') &&
       digest(sha) && length && /^\d+$/.test(length) && Number(length) <= 20 * 1024 * 1024 &&
       (!expected || (expected.size_bytes === Number(length) && expected.sha256 === sha)))
     const raw = await response.arrayBuffer()
