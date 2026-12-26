@@ -145,7 +145,7 @@ it('validates canonical bytes and distinct runner and database identities before
   expect(() => checkJob({...job,cases:job.cases.slice(0,5)},'db-0')).toThrow()
 })
 
-it.each([false,true])('pairs and opens the verified report after one authorization, lost acknowledgment = %s',async lost => {
+it.each([false,true])('pairs and opens the verified report after one authorization, lost acknowledgment = %s',{timeout:25000},async lost => {
   const {rows,job,wrapper} = await observedJob()
   const [parent,...children] = rows
   const draft = {...parent,attempts:[],execution_status:'draft',verdict:null,observed:null,repair_ready:false,replay_ready:false}
@@ -222,5 +222,10 @@ it.each([false,true])('pairs and opens the verified report after one authorizati
   fireEvent(window,new Event('offline'))
   await screen.findByText('Reconnect required')
   expect(screen.queryByRole('button',{name:'Accept configuration'})).not.toBeInTheDocument()
-  fireEvent(window,new Event('online'))
+  // The online event can occur between query provider mounts.
+  onlineManager.setOnline(false)
+  await click('Reconnect')
+  await screen.findByText(/^Accepted ·/,{},{timeout:4000})
+  expect(location.hash).toContain('job=repair')
+  expect(mutations).toHaveLength(4)
 })

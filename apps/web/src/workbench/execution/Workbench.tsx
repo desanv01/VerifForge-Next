@@ -49,7 +49,12 @@ export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Sessi
       if (signal.aborted) return
       if (scope.state === 'unpaired') return offer(scope)
       if (scope.state !== 'ready') return reset(recovery[scope.state] ?? recovery.unavailable)
-      const client = new QueryClient({ defaultOptions:{queries:{ retry:false, refetchOnWindowFocus:false, gcTime:0 }} })
+      // Arithmetic unmounts on disconnect. The query manager can miss the
+      // online event while unmounted. A freshly verified loopback session
+      // must be able to read its saved selection without internet access.
+      const client = new QueryClient({ defaultOptions:{queries:{
+        networkMode:arithmetic ? 'always':'online', retry:false, refetchOnWindowFocus:false, gcTime:0,
+      }} })
       signal.addEventListener('abort',() => client.clear(),{ once:true })
       verified.current = scope.checked_at
       const disconnect = () => { if (!signal.aborted) reset(recovery.unavailable) }
