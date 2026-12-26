@@ -20,10 +20,10 @@ export function providerState(data:Library,readOnly:boolean) {
   return 'Configured · Untested'
 }
 
-export function metered(u:Usage|null):u is Usage {
+export function metered(u:Usage|null, hasOutput = true):u is Usage {
   return !!u?.known && [u.prompt_tokens,u.completion_tokens,u.total_tokens,u.prompt_cache_hit_tokens,
     u.prompt_cache_miss_tokens].every(n => n != null && Number.isSafeInteger(n) && n >= 0) &&
-    u.prompt_tokens !== 0 && u.completion_tokens !== 0 && u.prompt_tokens === u.prompt_cache_hit_tokens! + u.prompt_cache_miss_tokens! &&
+    u.prompt_tokens !== 0 && (!hasOutput || u.completion_tokens !== 0) && u.prompt_tokens === u.prompt_cache_hit_tokens! + u.prompt_cache_miss_tokens! &&
     u.total_tokens === u.prompt_tokens! + u.completion_tokens!
 }
 const usd = (value:string|null) => value == null ? 'Unknown' : '$'+value
@@ -47,7 +47,7 @@ export function UsagePanel({call:c,change,now}:{call:Call;change:Change;now:numb
     {c.state === 'unknown' && <p className="fx-notice">Remote settlement unknown. Do not resend. Reconcile in the launcher.</p>}
     {c.state === 'repeated' && <p>Repeated stimulus. No distinct follow-up was accepted.</p>}
     {c.state === 'stop' && <p>The model stopped without proposing an experiment.</p>}
-    {metered(u) ? <>
+    {metered(u, ['accepted','repeated','stop'].includes(c.state)) ? <>
       <p>{u.total_tokens} tokens · {u.prompt_tokens} input · {u.completion_tokens} output</p>
       {u.overrun && <p className="fx-notice">Reservation exceeded. Further spending is blocked.</p>}
       <details><summary>Usage and estimated cost</summary><Facts rows={[

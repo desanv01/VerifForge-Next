@@ -227,6 +227,10 @@ it('rejects changed preview bytes, wrong links, contradictory usage and second-r
   expect(() => checkInvestigation({...finished,runs:[{...run,proposal_id:second.id}]})).toThrow()
   expect(() => checkInvestigation({...checked,feedback:{...checked.feedback!,attempt_id:'other'}})).toThrow()
   expect(metered({...usage,prompt_cache_hit_tokens:2})).toBe(false)
+  const inputOnly = {...usage,completion_tokens:0,total_tokens:10}
+  expect(metered(inputOnly)).toBe(false)
+  expect(metered(inputOnly,false)).toBe(true)
+  expect(metered({...inputOnly,known:false},false)).toBe(false)
   expect(occupancy(rows)).toEqual(p.occupancy)
 })
 
