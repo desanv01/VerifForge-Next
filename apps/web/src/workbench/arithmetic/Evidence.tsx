@@ -41,7 +41,7 @@ export function Evidence({c}:{c:Detail}) {
       {wave ? <Download name={id+'.vcd'} load={signal => api.binary(route(id,wave),'application/octet-stream',wave,signal)}>
         Download VCD</Download> : <p role="alert">Waveform unavailable. Check the saved artifacts.</p>}
     </div>
-    <Archive desk={desk} c={c} arithmetic/>
+    <Archive desk={desk} c={c} profile="arithmetic"/>
     <h2>Attempt files</h2>
     <div className="fx-tree">
       <aside className="fx-stack">
@@ -52,7 +52,7 @@ export function Evidence({c}:{c:Detail}) {
       <div className="fx-stack">
         {file ? <>{file.downloadable && file !== wave && <input placeholder="Search file text" aria-label="Search file text"
           value={query} onChange={e => search(e.target.value)}/>}
-          <FileView api={api} arithmetic id={id} file={file} query={query}/></> : <p>Choose a saved file.</p>}
+          <FileView api={api} profile="arithmetic" id={id} file={file} query={query}/></> : <p>Choose a saved file.</p>}
       </div>
     </div>
   </>

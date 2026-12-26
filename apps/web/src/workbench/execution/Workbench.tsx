@@ -31,7 +31,7 @@ export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Sessi
   const [error,report] = useState('')
   const ref = useRef<AbortController | null>(null)
   const verified = useRef<number>(0)
-  const arithmetic = title === 'Arithmetic studies'
+  const localRecovery = title !== 'FIFO studies'
   function reset(message = '') {
     ref.current?.abort()
     set(undefined)
@@ -49,16 +49,16 @@ export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Sessi
       if (signal.aborted) return
       if (scope.state === 'unpaired') return offer(scope)
       if (scope.state !== 'ready') return reset(recovery[scope.state] ?? recovery.unavailable)
-      // Arithmetic unmounts on disconnect. The query manager can miss the
+      // Installed repair studies unmount on disconnect. The query manager can miss the
       // online event while unmounted. A freshly verified loopback session
       // must be able to read its saved selection without internet access.
       const client = new QueryClient({ defaultOptions:{queries:{
-        networkMode:arithmetic ? 'always':'online', retry:false, refetchOnWindowFocus:false, gcTime:0,
+        networkMode:localRecovery ? 'always':'online', retry:false, refetchOnWindowFocus:false, gcTime:0,
       }} })
       signal.addEventListener('abort',() => client.clear(),{ once:true })
       verified.current = scope.checked_at
       const disconnect = () => { if (!signal.aborted) reset(recovery.unavailable) }
-      const api = new Client(scope,signal,unpair,arithmetic ? disconnect : undefined)
+      const api = new Client(scope,signal,unpair,localRecovery ? disconnect : undefined)
       set({ api,scope,client })
       let checking = false
       async function check() {
@@ -77,7 +77,7 @@ export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Sessi
       const expiry = window.setTimeout(() => reset(recovery.expired),scope.expires_at*1000-Date.now())
       const poll = window.setInterval(check,8000)
       window.addEventListener('focus',check,{signal})
-      window.addEventListener('offline',arithmetic ? disconnect : check,{signal})
+      window.addEventListener('offline',localRecovery ? disconnect : check,{signal})
       signal.addEventListener('abort',() => { clearTimeout(expiry); clearInterval(poll) },{once:true})
     } catch (e) {
       if (signal.aborted) return
@@ -127,7 +127,7 @@ export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Sessi
           {error && <p role="alert" className="error">{error}</p>}
         </form><p className="muted">Five incorrect attempts lock pairing.</p></> :
         error ? <><h1>Reconnect required</h1><p role="alert">{error}</p>
-          {arithmetic && !!verified.current && <p>Last verified {new Date(verified.current * 1000).toLocaleString()}. A disconnected tab does not cancel work. Check History after pairing.</p>}
+          {localRecovery && !!verified.current && <p>Last verified {new Date(verified.current * 1000).toLocaleString()}. A disconnected tab does not cancel work. Check History after pairing.</p>}
           <button className="primary" onClick={() => void open()}>Reconnect</button></> :
           <p role="status">Checking workspace access…</p>}
     </section></main>

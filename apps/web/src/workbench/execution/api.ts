@@ -4,8 +4,11 @@ import type { BlobRef, Campaign, Comparison, Events, Preview, Project, Scope, Su
 
 const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="veriforge-' + name + '"]')?.content
 const arithmetic = () => meta('profile') === 'arithmetic'
-const proofKey = () => 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
-const preferenceKey = (key:string) => (arithmetic() ? 'vf.arithmetic.1.' + meta('release') + '.' : 'vf.fifo.1.') + meta('workspace') + '.' + key
+const axiLite = () => meta('profile') === 'axi_lite'
+const axiSession = () => JSON.stringify([meta('workspace'),meta('generation'),meta('release')])
+const proofKey = () => axiLite() ? 'veriforge.axi_lite.' + axiSession() : 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
+const preferenceKey = (key:string) => axiLite() ? 'vf.axi_lite.1.' + meta('release') + '.' + meta('workspace') + '.' + key :
+  (arithmetic() ? 'vf.arithmetic.1.' + meta('release') + '.' : 'vf.fifo.1.') + meta('workspace') + '.' + key
 let memory: { key: string; value: string } | undefined
 function proof() {
   if (memory?.key === proofKey()) return memory.value
@@ -35,9 +38,9 @@ type Options = { body?: object; key?: string; signal?: AbortSignal; confirmation
 async function request(path: string, session: AbortSignal, csrf?: string, options: Options = {}) {
   const { body, key } = options
   const zip = body instanceof Blob
-  // Verification can re-open seven evidence sets on a Windows bind mount.
+  // Verification can re-open multiple evidence sets on a Windows bind mount.
   // This only bounds the HTTP wait. The native and job clocks are independent.
-  const evidence = arithmetic() && /^\/(attempts|campaigns|repairs|exports)\//.test(path)
+  const evidence = (arithmetic() || axiLite()) && /^\/(attempts|campaigns|repairs|exports)\//.test(path)
   const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(evidence ? 120000 : zip ? 30000 : 15000)])
   const tab = proof()
   const headers: Record<string,string> = {}
@@ -81,7 +84,7 @@ export async function connect(signal: AbortSignal, code?: string) {
   const { tab_proof, ...s } = raw
   if (!s.workspace_id || s.workspace_id !== meta('workspace') || !s.generation || s.generation !== meta('generation') ||
       !s.release_id || s.release_id !== meta('release')) {
-    throw new Error('Workspace or release changed. Reopen ' + (arithmetic() ? 'Arithmetic' : 'FIFO') + ' studies from the Windows launcher.')
+    throw new Error('Workspace or release changed. Reopen ' + (axiLite() ? 'AXI-Lite' : arithmetic() ? 'Arithmetic' : 'FIFO') + ' studies from the Windows launcher.')
   }
   if (s.state === 'ready') {
     requireMatch(s.paired && s.csrf_token && s.expires_at * 1000 > Date.now() && s.capabilities?.data === 'ready')
@@ -125,7 +128,8 @@ export class Client {
   async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string,
                   recoverTimeout?: () => Promise<T>) {
     const hash = await sha256(new TextEncoder().encode(JSON.stringify(confirmation ? [path,body,confirmation] : [path,body])).buffer)
-    const keyName = (arithmetic() ? 'vf.arithmetic.request.' : 'vf.request.') + this.session.workspace_id + '.' + hash
+    const keyName = axiLite() ? 'vf.axi_lite.request.' + axiSession() + '.' + hash :
+      (arithmetic() ? 'vf.arithmetic.request.' : 'vf.request.') + this.session.workspace_id + '.' + hash
     let key = pending.get(keyName)
     try { key ??= sessionStorage.getItem(keyName) ?? undefined } catch { /* Optional. */ }
     if (!key || !/^[0-9a-f-]{36}$/.test(key)) key = crypto.randomUUID()

@@ -11,7 +11,10 @@ import { sha256 } from './api'
 
 const sources = ['fifo.sv','contract.json','checker.py']
 const review = [...sources,'observed.json','stimulus.json']
-const archiveMembers = (arithmetic:boolean) => ['manifest.json','experiment.json','REPORT.txt',...(arithmetic ?
+type ArchiveProfile = 'fifo' | 'arithmetic' | 'axi_lite'
+const count = {fifo:'eight',arithmetic:'nine',axi_lite:'ten'}
+const archiveMembers = (profile:ArchiveProfile) => ['manifest.json','experiment.json','REPORT.txt',...(profile === 'axi_lite' ?
+  ['check.json','checker.py','checker-contracts.py','contract.json','observed.json','registers.sv','stimulus.json'] : profile === 'arithmetic' ?
   ['multiplier.sv','contract.json','checker.py','observed.json','stimulus.json','arithmetic-trace.json'] : review).map(x => 'artifacts/' + x)]
 const messages = {
   matches_selected_export:'Matches selected export', unverified:'Internally consistent, origin unverified',
@@ -29,8 +32,8 @@ export function useFiles(api:Client,id: string) {
 }
 
 export const route = (id: string,f: Artifact) => '/attempts/' + id + '/artifacts/' + f.artifact_id + '/download'
-export function FileView({ api,id,file,query,arithmetic }: { api:Client;id:string;file:Artifact;query:string;arithmetic?:boolean }) {
-  const preview = file.downloadable && archiveMembers(!!arithmetic).includes('artifacts/' + file.path) && file.size_bytes <= 256*1024
+export function FileView({ api,id,file,query,profile="fifo" }: { api:Client;id:string;file:Artifact;query:string;profile?:ArchiveProfile }) {
+  const preview = file.downloadable && archiveMembers(profile).includes('artifacts/' + file.path) && file.size_bytes <= 256*1024
   const text = useQuery({
     queryKey:['preview-file',id,file.artifact_id,file.sha256],enabled:preview,
     queryFn:async ({signal}) => {
@@ -109,9 +112,9 @@ type ArchiveRecord = {
   job_id?:string|null; ordinal?:number|null
 }
 type ExportDesk = Pick<Desk,'api'|'scope'|'busy'|'mutate'>
-export function Archive({ c,desk,arithmetic=false }: { c:ArchiveRecord;desk:ExportDesk;arithmetic?:boolean }) {
+export function Archive({ c,desk,profile="fifo" }: { c:ArchiveRecord;desk:ExportDesk;profile?:ArchiveProfile }) {
   const { api,mutate,busy,scope } = desk
-  const members = archiveMembers(arithmetic)
+  const members = archiveMembers(profile)
   const cache = useQueryClient()
   const id = c.attempts[0].id
   const [which,pick] = useSaved<string>('export.' + id,'',validID)
@@ -148,7 +151,7 @@ export function Archive({ c,desk,arithmetic=false }: { c:ArchiveRecord;desk:Expo
     <div className="iv-row"><h2>Evidence bundle</h2>
       <button className="iv-primary" disabled={busy || active(job?.status ?? '') || scope.capabilities.export !== 'ready'}
         onClick={() => submit()}>Prepare evidence ZIP</button></div>
-    <p>Attempt <code>{id}</code> · The bundle should contain {arithmetic ? 'nine' : 'eight'} portable files. Download the sampled CSV or raw waveform separately.</p>
+    <p>Attempt <code>{id}</code> · The bundle should contain {count[profile]} portable files. Download the sampled CSV or raw waveform separately.</p>
     {list.error && <Notice error={list.error} retry={list.refetch}/>}
     {!!(jobs.length || selected) && <label className="fx-field">Selected export
       <select value={selected} onChange={e => pick(e.target.value)}>
@@ -167,15 +170,15 @@ export function Archive({ c,desk,arithmetic=false }: { c:ArchiveRecord;desk:Expo
             <ul>{members.map(n => <li key={n}><code>{n}</code></li>)}</ul></details>
           <Download name={'veriforge-' + job.id + '.zip'} load={signal => api.binary('/exports/' + job.id + '/download','application/zip',
             {sha256:job.sha256!,size_bytes:job.size_bytes!},signal)}>Download evidence bundle</Download>
-          <Verify c={c} job={job} desk={desk} arithmetic={arithmetic}/>
+          <Verify c={c} job={job} desk={desk} profile={profile}/>
         </>}
       </div>}
   </div>
 }
 
-function Verify({ c,job,desk,arithmetic }: { c:ArchiveRecord;job:ExportJob;desk:ExportDesk;arithmetic:boolean }) {
+function Verify({ c,job,desk,profile }: { c:ArchiveRecord;job:ExportJob;desk:ExportDesk;profile:ArchiveProfile }) {
   const { api } = desk
-  const members = archiveMembers(arithmetic)
+  const members = archiveMembers(profile)
   const controller = useRef<AbortController | null>(null)
   const [state,set] = useState<{busy?:boolean;message?:string;result?:Verification}>({})
   useEffect(() => () => controller.current?.abort(),[])
@@ -198,7 +201,7 @@ function Verify({ c,job,desk,arithmetic }: { c:ArchiveRecord;job:ExportJob;desk:
           ids.parent_attempt_id === c.source_attempt_id && ids.runner_attempt_id === c.attempts[0].result?.attempt_id &&
           ids.experiment_record_id === c.attempts[0].experiment_record_id && names.length === members.length-1 &&
           members.slice(1).every(path => names.includes(path)) && file.size === job.size_bytes && hash === job.sha256)
-        if (arithmetic) requireMatch(result.manifest?.schema_version === 'arithmetic-studies.v1' &&
+        if (profile !== 'fifo') requireMatch(result.manifest?.schema_version === (profile === 'arithmetic' ? 'arithmetic-studies.v1' : 'axi-lite-studies.v1') &&
           !!result.origin_workspace_id && ids.workspace_id === result.origin_workspace_id &&
           ids.job_id === c.job_id && ids.ordinal === c.ordinal)
       }
@@ -218,8 +221,8 @@ function Verify({ c,job,desk,arithmetic }: { c:ArchiveRecord;job:ExportJob;desk:
     {state.message && <p role="alert">{state.message}</p>}
     {result && <><strong role="status" className={result.status === 'matches_selected_export' ? 'iv-ok':'iv-warn'}>{messages[result.status]}</strong>
       <Facts rows={[[ 'ZIP SHA-256',result.sha256],['Attempt in file',lineage?.attempt_id],['Export in file',lineage?.export_id]]}/>
-      {arithmetic && lineage?.workspace_id && <Facts rows={[[ 'Original workspace',lineage.workspace_id ]]}/>}
-      {result.status === 'matches_selected_export' && <p>Verified all {arithmetic ? 'nine' : 'eight'} members, file hashes and selected attempt identity.</p>}
+      {profile !== 'fifo' && lineage?.workspace_id && <Facts rows={[[ 'Original workspace',lineage.workspace_id ]]}/>}
+      {result.status === 'matches_selected_export' && <p>Verified all {count[profile]} members, file hashes and selected attempt identity.</p>}
       {result.manifest && <details><summary>Manifest and file hashes in this ZIP</summary><pre tabIndex={0}>{JSON.stringify(result.manifest,null,2)}</pre></details>}</>}
   </div>
 }
