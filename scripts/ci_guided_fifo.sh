@@ -22,14 +22,16 @@ docker pull valkey/valkey:8.1.4-alpine
 locked=(--network none --pull never --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 640m --cpus 2)
 temp=(--tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m)
 # Bind mounts are empty, newly allocated directories specific to this run.
+chmod 750 "$work/socket" "$work/rpc" "$work/broker"
+chmod 755 "$work/artifacts"
 docker run --rm --network none --read-only --cap-drop ALL --cap-add CHOWN \
   -v "$work/socket:/socket" -v "$work/rpc:/rpc" -v "$work/broker:/broker" -v "$work/artifacts:/artifacts" \
-  --entrypoint sh postgres:16-alpine -ec 'chmod 750 /socket /rpc /broker; chmod 755 /artifacts; chown 70:70 /socket; chown 1000:1000 /rpc /broker; chown 1:1 /artifacts'
+  --entrypoint sh postgres:16-alpine -ec 'chown 70:70 /socket; chown 1000:1000 /rpc /broker; chown 1:1 /artifacts'
 db() { docker exec -i --user 70:70 "$prefix-db" psql -XqAt -v ON_ERROR_STOP=1 -h /socket -U postgres -d "$1"; }
 docker run -d "${locked[@]}" "${temp[@]}" --name "$prefix-db" --user 70:70 \
   -v "$work/socket:/socket" -v "$PWD/infra/app/guided:/policy:ro" \
   --tmpfs /var/lib/postgresql/data:rw,uid=70,gid=70,mode=0700,size=256m \
-  --entrypoint sh postgres:16-alpine -ec 'initdb --auth-local peer --auth-host reject --locale=C -E UTF8 >/dev/null
+  --entrypoint sh postgres:16-alpine -ec 'initdb -D "$PGDATA" --auth-local peer --auth-host reject --locale=C -E UTF8 >/dev/null
     exec postgres -c listen_addresses= -c unix_socket_directories=/socket -c hba_file=/policy/hba -c ident_file=/policy/ident'
 for i in {1..30}; do
   if docker exec --user 70:70 "$prefix-db" pg_isready -h /socket -U postgres; then break; fi

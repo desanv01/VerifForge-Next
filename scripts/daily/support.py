@@ -136,7 +136,7 @@ def cli(*args, **kwargs):
 
 def engine():
     endpoint = cli("context", "inspect", CONTEXT, "--format", "{{.Endpoints.docker.Host}}",
-                   step="Check local Docker Desktop context", limit=8)
+                   step="Check local Docker Desktop context", limit=30)
     require(endpoint == "npipe:////./pipe/dockerDesktopLinuxEngine",
             "Use the local Docker Desktop Linux engine. Remote contexts are unsupported.")
     value = cli("info", "--format", "{{.OSType}} {{.ID}}", limit=30,

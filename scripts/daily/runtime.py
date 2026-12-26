@@ -325,7 +325,7 @@ class Runtime:
         save(self.control / "session.json", session)
         try:
             self.start_service("reader")
-            result = self.probe(42)
+            result = self.probe(150)
             require(result["state"] == "unpaired", "New reader is unavailable.")
             return result
         except Exception:
