@@ -17,7 +17,7 @@ import time
 from uuid import UUID
 
 from veriforge.axi_lite.runner import run_experiment
-from veriforge.contracts import ArtifactReference, AttemptResult
+from veriforge.contracts import ArtifactReference, AttemptResult, Verdict
 from veriforge.rtl.runner import digest, encoded, strict_json
 from .axi_lite_profile import MAX_BYTES, expand, harness_identity, preset, validate_plan
 
@@ -212,6 +212,20 @@ def _package(target, attempt_id, release):
     bound = result.model_copy(update={"artifacts": (*result.artifacts, ref), "usage": usage})
     files[ref.path] = data
     files["result.json"] = bound.model_dump_json(indent=2).encode()
+    if sum(map(len, files.values())) > MAX_BYTES:
+        # The native inventory was intact, but its DB binding and expanded
+        # result count against the same cap. Keep only the exact execution
+        # inputs and provenance. Never present a partial check as a finding.
+        retain = {"binding.json", "experiment.json", "stimulus.json", "environment.json"}
+        refs = tuple(item for item in bound.artifacts if item.path in retain)
+        files = {item.path: files[item.path] for item in refs}
+        limited = bound.model_copy(update={
+            "verdict": Verdict.RESOURCE_LIMIT, "failure_signature": None, "artifacts": refs,
+            "trace": (), "requirement_coverage": (),
+            "usage": usage.model_copy(update={"artifact_bytes": sum(map(len, files.values()))}),
+            "uncertainties": ("Bound evidence exceeded the artifact budget. Simulation outputs omitted.",),
+        })
+        files["result.json"] = limited.model_dump_json(indent=2).encode()
     _check_inventory(files)
     return {name: base64.b64encode(raw).decode() for name, raw in files.items()}
 

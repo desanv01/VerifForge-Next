@@ -1,6 +1,7 @@
 """Match every recorded pre-edge AXI-Lite sample to the installed Verilator VCD."""
 import re
 
+from veriforge.core.axi_lite_profile import MAX_BYTES
 from veriforge.rtl.runner import digest, encoded
 
 INPUTS = dict(reset_n=1, aw_valid=1, aw_addr=8, aw_prot=3, w_valid=1, w_data=32, w_strb=4,
@@ -51,7 +52,7 @@ def check_vcd(raw, stimulus, observed, variant):
     Sampling is at 5 ns with no intervening changes. Empty time markers
     may be omitted. Post-edge responses are excluded.
     """
-    if not stimulus or len(raw) > 1024 * 1024:
+    if not stimulus or len(raw) > MAX_BYTES:
         raise ValueError("Empty stimulus or oversized waveform")
     header, separator, body = raw.decode("ascii").partition("$enddefinitions $end")
     if not separator:

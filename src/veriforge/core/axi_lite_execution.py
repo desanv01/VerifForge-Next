@@ -7,13 +7,13 @@ import re
 import threading
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from veriforge.contracts import AttemptResult
 from veriforge.rtl.runner import encoded
 
 from . import artifacts, axi_lite_evidence as evidence, axi_lite_runtime, service
-from .database import Attempt, Dispatch, ReplayLink, RunEvent
+from .database import Attempt, Dispatch, EvidenceExport, ReplayLink, RunEvent, identifier, now
 from . import axi_lite_profile as profile, repair_jobs, repair_runtime
 from .repair_models import RepairCase, RepairJob
 from .planner_experiments import resolve_attempt_experiment
@@ -243,6 +243,27 @@ def _authorized(admission, launch, key):
                 and all(admission.get(k) == v for k, v in binding(launch).items()) and active(launch))
 
 
+def _interrupt_queued(session, key, launch):
+    """A consumed delivery cannot be retried. Fence only its original, unclaimed lease."""
+    try:
+        queued, row = attempt(session, key)
+    except service.NotFound:
+        return
+    if queued.execution_status != "queued":
+        return
+    row = service.lock(session, row.id)
+    admission = event(session, row, "axi_lite.admitted")
+    if (row.execution_status != "queued" or queued.execution_status != "queued"
+            or not _authorized(admission, launch, key) or admission["lease"] != queued.lease
+            or not session.get(Dispatch, key)):
+        return
+    queued.lease, queued.finished_at = identifier(), now()
+    queued.execution_status = row.execution_status = "interrupted"
+    service.emit(session, row, "attempt.interrupted", {
+        "attempt_id": key, "reason": "Worker could not claim the queued delivery within its grant.",
+    })
+
+
 def dispatchable(session, key, launch, runtime, *, lock=False):
     """Check the durable reservation and its current authority at send and claim."""
     try:
@@ -279,6 +300,7 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
     runtime = axi_lite_runtime.binding(root)
     with sessions.begin() as session:
         if not dispatchable(session, attempt_id, launch, runtime, lock=True):
+            _interrupt_queued(session, attempt_id, launch)
             return {"accepted": False}
         _, row = attempt(session, attempt_id)
         admission = event(session, row, "axi_lite.admitted")
@@ -414,8 +436,8 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
         pulse.join(timeout=2)
 
 
-def export_authority(session, job, launch):
-    if job.status != "queued" or not axi_lite_runtime.headroom(launch, "export"):
+def export_authority(session, job, launch, *, consumed=False):
+    if job.status != "queued":
         return None
     _, row = attempt(session, job.attempt_id)
     admission = session.scalars(select(RunEvent.payload).where(
@@ -423,6 +445,15 @@ def export_authority(session, job, launch):
         RunEvent.payload["export_id"].as_string() == job.id)).one_or_none()
     if (not _authorized(admission, launch, job.attempt_id) or admission["lease"] != job.lease
             or admission["publication_sha256"] != service.digest(event(session, row, "axi_lite.published"))):
+        return None
+    ready = axi_lite_runtime.readiness()
+    if (not axi_lite_runtime.headroom(launch, "export")
+            or not all(ready.get(key) for key in ("worker", "queue", "export"))):
+        if consumed:
+            session.execute(update(EvidenceExport).where(
+                EvidenceExport.id == job.id, EvidenceExport.attempt_id == job.attempt_id,
+                EvidenceExport.status == "queued", EvidenceExport.lease == admission["lease"],
+            ).values(status="failed", error_type="ClaimUnavailable", lease=identifier(), finished_at=now()))
         return None
     return admission
 
@@ -432,12 +463,12 @@ def execute_export(export_id, *, sessions=None, root=None):
         return {"accepted": False}
     sessions = sessions or axi_lite_runtime.worker_sessions()
     launch = axi_lite_runtime.current()
-    with sessions() as session:
+    with sessions.begin() as session:
         try:
             job = export(session, export_id)
         except service.NotFound:
             return {"accepted": False}
-        admission = export_authority(session, job, launch)
+        admission = export_authority(session, job, launch, consumed=True)
         if not admission:
             return {"accepted": False}
 

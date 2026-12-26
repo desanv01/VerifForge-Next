@@ -41,7 +41,7 @@ def snapshot(ws):
     ws.verify_install()
     server = ws.ensure_db()
     try:
-        ws.seal()
+        require(ws.seal(), "Missing or damaged evidence. Inspect history before taking a new backup.")
         census = _census(ws, fifo_studies=True)
         inventory = files(ws.artifacts)
         path = ws.profile.storage / "Backups" / secrets.token_hex(16)
@@ -158,6 +158,7 @@ def run(args):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
             return {"workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
+                    "publications": ws.state.get("publications"),
                     "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute"),
                     "workspace_free_bytes": shutil.disk_usage(root).free,
                     "simulator_image": ws.release["simulator"], "versions": ws.release.get("versions")}

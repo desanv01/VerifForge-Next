@@ -87,6 +87,9 @@ export function Compare({c,job}:{c:Detail;job?:Job}) {
     const count = Math.max(a.stimulus.length,b.stimulus.length)
     const first = Array.from({length:count},(_,i) => i).find(i => sorted(a.observed![i]) !== sorted(b.observed![i]))
     const left = a.attempts[0].result!, right = b.attempts[0].result!
+    // The backend adds the simulator release after hashing environment.json.
+    const sameRelease = a.release_id === b.release_id
+    const sameEnvironment = sameRelease && left.identity!.environment_hash === right.identity!.environment_hash
     const exact = b.source_attempt_id === attempt(a) && a.id !== b.id && left.attempt_id !== right.attempt_id &&
       a.attempts[0].experiment_record_id !== b.attempts[0].experiment_record_id &&
       result.same_stimulus && result.same_environment && result.same_plan && result.same_source && result.same_contract && result.same_checker
@@ -97,7 +100,7 @@ export function Compare({c,job}:{c:Detail;job?:Job}) {
     requireMatch(result.same_check === (sorted(a.check) === sorted(b.check)) && typeof result.same_vcd_samples === 'boolean' &&
       result.same_plan === (a.plan_hash === b.plan_hash) && result.same_source === (a.identity.source_hash === b.identity.source_hash) &&
       result.same_contract === (a.identity.contract_hash === b.identity.contract_hash) && result.same_checker === (a.identity.checker_hash === b.identity.checker_hash) &&
-      result.same_release === (a.release_id === b.release_id) && result.same_environment === (left.identity!.environment_hash === right.identity!.environment_hash) &&
+      result.same_release === sameRelease && result.same_environment === sameEnvironment &&
       result.same_tools === (sorted(left.tool_versions) === sorted(right.tool_versions)) &&
       result.first_difference === (first ?? null) && result.same_trace === (first === undefined) &&
       result.same_stimulus === (a.stimulus_sha256 === b.stimulus_sha256) &&

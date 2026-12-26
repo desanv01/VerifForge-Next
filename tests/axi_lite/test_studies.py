@@ -83,7 +83,7 @@ def _observed(experiment):
     return rows
 
 
-def _native(experiment):
+def _native(experiment, *, wave_bytes=0):
     preview = profile.preview(experiment)
     tools = [{"name": key, "version": version} for key, version in (
         ("verilator", "Verilator 5.042 synthetic"), ("gcc", "g++ synthetic 13.3.0"), ("make", "GNU Make 4.3"),
@@ -98,7 +98,7 @@ def _native(experiment):
         "registers.sv": profile.SOURCE.read_bytes(), "checker.py": Path(oracle.__file__).read_bytes(),
         "checker-contracts.py": Path(contracts.__file__).read_bytes(),
         "environment.json": encoded(env), "stimulus.json": encoded(preview["stimulus"]),
-        "observed.json": encoded(trace), "dump.vcd": _vcd(preview, observed),
+        "observed.json": encoded(trace), "dump.vcd": _vcd(preview, observed).ljust(wave_bytes),
         "check.json": oracle.check(experiment, trace).model_dump_json(indent=2).encode(),
         "execution.log": b"synthetic only Verilator runtime SHA256SUMS Vtop__ALL.cpp verilator.cpp -o axil_registers",
         "built.marker": b"build completed; verdict pending",
@@ -129,6 +129,59 @@ def synthetic_runner(experiment, output, *, cancel_event, attempt_id, stimulus_b
     with patch.object(transport, "_exchange", return_value=payload):
         return transport.simulate(experiment, output, cancel_event=cancel_event, attempt_id=attempt_id,
                                   stimulus_bytes=stimulus_bytes)
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_budget_includes_binding_and_rewritten_result(tmp_path, monkeypatch, extra):
+    monkeypatch.setenv("VF_AXI_LITE_RELEASE", RELEASE)
+    plan = profile.preset()
+    attempt_id = str(uuid4())
+    native = tmp_path / "native"
+    native.mkdir()
+
+    def package(size):
+        for name, raw in _native(plan, wave_bytes=size).items():
+            (native / name).write_bytes(raw)
+        return transport._package(native, attempt_id, RELEASE)
+
+    # Measure the serialized overhead at the same number of decimal digits.
+    initial = 3 * 1024 * 1024
+    baseline = package(initial)
+    used = sum(len(base64.b64decode(value)) for value in baseline.values())
+    response = package(initial + profile.MAX_BYTES - used + extra)
+    assert sum(p.stat().st_size for p in native.iterdir()) < profile.MAX_BYTES
+    assert len(encoded(response)) < transport.REPLY
+    output = tmp_path / attempt_id
+    with patch.object(transport, "_exchange", return_value=response):
+        result = transport.simulate(plan, output, cancel_event=Event(), attempt_id=attempt_id)
+    files = {p.name: p.read_bytes() for p in output.iterdir()}
+    assert transport._check_inventory(files) == result
+    assert files["binding.json"] == transport.binding(attempt_id, result, RELEASE)
+    assert files["stimulus.json"] == encoded(profile.expand(plan))
+    assert result.execution_status == "completed"
+    assert result.usage.cycles == 9
+    if extra:
+        assert result.verdict == "resource_limit" and result.failure_signature is None
+        assert result.uncertainties and "check.json" not in files and "dump.vcd" not in files
+        assert sum(map(len, files.values())) < profile.MAX_BYTES
+    else:
+        assert sum(map(len, files.values())) == profile.MAX_BYTES
+        assert result.verdict == "design_mismatch" and result.failure_signature is not None
+        assert len(files["dump.vcd"]) > initial
+
+
+def test_package_never_relabels_corruption_as_resource_limit(tmp_path):
+    plan = profile.preset()
+    for name, raw in _native(plan).items():
+        (tmp_path / name).write_bytes(raw)
+    (tmp_path / "dump.vcd").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="inventory"):
+        transport._package(tmp_path, str(uuid4()), RELEASE)
+    (tmp_path / "dump.vcd").write_bytes(b" " * (profile.MAX_BYTES + 1))
+    with pytest.raises(ValueError, match="Unsafe native"):
+        transport._package(tmp_path, str(uuid4()), RELEASE)
+    with pytest.raises(ValueError, match="oversized"):
+        evidence.check_vcd((tmp_path / "dump.vcd").read_bytes(), profile.expand(plan), _observed(plan), 2)
 
 
 def test_frozen_seven_and_hand_derived_timings():

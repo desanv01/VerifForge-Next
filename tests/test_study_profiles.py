@@ -1,8 +1,11 @@
 """Check routing and profile separation without launching any services."""
 from pathlib import Path
 import sys
+import json
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
@@ -82,3 +85,37 @@ def test_worker_monotonic_health_is_independent_of_shared_readback(monkeypatch):
     assert runtime.readiness() == ready
     monkeypatch.setattr(runtime, "_worker_probe", (t - 8, ready))
     assert not any(runtime.readiness().values())
+
+
+def test_sealed_ledger_preserves_unpublished_bytes_outside_snapshots(tmp_path):
+    from execution.publications import reconcile
+    root = tmp_path / "artifacts"
+    published, orphan, export, lease = [str(uuid4()) for _ in range(4)]
+    sha = hashlib.sha256(b"fixture").hexdigest()
+    result = {"artifacts": [{"path": "output", "sha256": sha}]}
+    ledger = {"attempts": {published: result}, "exports": {export: [lease, sha]}}
+    state = {"services": {"db": {}}}
+    ws = SimpleNamespace(root=tmp_path, artifacts=root, state=state, owner=str(uuid4()),
+                         sql=lambda _: json.dumps(ledger), persist=state.update)
+    for sub in (published, orphan, f".pending-{uuid4()}-test", "exports/" + export):
+        (root / sub).mkdir(parents=True)
+        (root / sub / "output").write_bytes(b"fixture")
+    (root / published / "result.json").write_text(json.dumps(result))
+    archive = root / "exports" / export / (lease + ".zip")
+    archive.write_bytes(b"fixture")
+    with patch("execution.publications.local_path", side_effect=Path):
+        state["services"]["worker"] = {}
+        with pytest.raises(launcher.Hold):
+            reconcile(ws)
+        del state["services"]["worker"]
+        assert reconcile(ws) and reconcile(ws)
+        assert state["publications"] == {"missing": [], "damaged": [], "quarantines": 1}
+        receipt, = (tmp_path / "Quarantine").glob("*/inventory.json")
+        assert len(json.loads(receipt.read_text())["files"]) == 3
+        assert not (root / orphan).exists() and archive.read_bytes() == b"fixture"
+        archive.write_bytes(b"changed")
+        (root / published / "output").unlink()
+        assert not reconcile(ws)
+        assert state["publications"]["damaged"] == [export]
+        assert state["publications"]["missing"] == [published]
+        assert (root / published / "result.json").is_file()

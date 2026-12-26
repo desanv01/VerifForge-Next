@@ -1,16 +1,19 @@
 // Wire and rendering tests only. The saved hosted inputs and control samples
 // feed synthetic API records. These tests never start a simulator.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { onlineManager } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { webcrypto } from 'node:crypto'
 import { AxiLiteWorkbench } from './Workbench'
+import { Investigation } from './Investigation'
 import { checkDetail, checkMeasurements, checker, contract, corrected, cases, harness, hashText, original, plans, sourceHash, sorted, suite } from './model'
 import type { Detail, Pin, Plan } from './model'
 import { checkJob, checkedReport } from './api'
 import { ledger } from './ledger'
-import { sampled } from './Evidence'
+import { Compare, sampled } from './Evidence'
+import { Workspace } from './context'
+import type { Desk } from './context'
 import type { Client } from '../execution/api'
 
 const h = 'a'.repeat(64)
@@ -50,7 +53,7 @@ async function detail(ordinal=0):Promise<Detail> {
     plan,plan_hash:plans[i],id:'campaign-'+ordinal,project_id:fixture,...harness,
     execution_status:'completed',verdict,attempts:[{id:'db-'+ordinal,experiment_record_id:'record-'+ordinal,created_at:now,
       execution_status:'completed',verdict,result}],source_attempt_id:null,created_at:now,updated_at:now,
-    release_id:release,evidence_unavailable:false,comparison:null,replay_ready:true,replay_reason:null,repair_ready:!ordinal,
+    release_id:release,evidence_state:'verified',evidence_unavailable:false,comparison:null,replay_ready:true,replay_reason:null,repair_ready:!ordinal,
     ordinal:ordinal || null,job_id:ordinal ? 'repair':null,original_attempt_id:ordinal ? 'db-0':null,contract_snapshot:recorded('contract')}
 }
 
@@ -73,6 +76,62 @@ afterEach(() => {
   history.replaceState(null,'','/')
 })
 
+
+it.each([
+  ['missing','Published evidence is missing'],
+  ['damaged','Evidence verification failed'],
+  ['unpublished','Partial output may be quarantined'],
+] as const)('blocks stale evidence actions and explains %s output',{timeout:20000},async (state,advice) => {
+  const c = await detail()
+  const status = state === 'unpublished' ? 'interrupted':'completed'
+  Object.assign(c,{evidence_state:state,evidence_unavailable:true,observed:null,check:null,repair_ready:false,replay_ready:false,
+    execution_status:status,verdict:status === 'completed' ? c.verdict:null})
+  Object.assign(c.attempts[0],{execution_status:status,verdict:c.verdict,result:null})
+  expect(() => checkMeasurements({...c,replay_ready:true})).toThrow()
+  expect(() => checkMeasurements({...c,evidence_unavailable:false})).toThrow()
+  const client = new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}})
+  const api = {read:vi.fn(async () => c),events:async () => []}
+  const scope = {release_id:release,capabilities:{queue:'ready',simulation:'ready'}}
+  render(<QueryClientProvider client={client}>
+    <Workspace.Provider value={{api,client,records:[c],scope} as unknown as Desk}>
+      <Investigation page={{id:c.id,attempt:c.attempts[0].id,panel:'Evidence'}}/>
+    </Workspace.Provider>
+  </QueryClientProvider>)
+  expect(await screen.findByRole('alert',{},{timeout:10000})).toHaveTextContent(advice)
+  expect(screen.getByRole('tab',{name:'Events'})).toHaveAttribute('aria-selected','true')
+  expect(screen.queryByRole('tab',{name:/Timing|Compare|Evidence/})).toBeNull()
+  expect(screen.queryByRole('button',{name:/Duplicate|Replay|Review correction|Download/})).toBeNull()
+  expect(api.read).toHaveBeenCalledTimes(1)
+})
+
+it.each([false,true])('checks the simulator release even when native environment hashes match, claimed same environment = %s',
+  {timeout:20000},async claimed => {
+    const current = await detail()
+    const previous = {...await detail(1),release_id:'sha256:'+'b'.repeat(64),ordinal:null,job_id:null,original_attempt_id:null}
+    const api = {
+      read:async () => previous,
+      compare:async () => ({
+        first_id:'db-0',second_id:'db-1',first_difference:null,status:'different',exact_replay:false,reproduced:false,
+        same_check:true,same_vcd_samples:true,same_trace:true,same_signature:true,same_stimulus:true,
+        same_release:false,same_environment:claimed,same_tools:true,same_plan:true,same_source:true,same_checker:true,same_contract:true,
+      }),
+    }
+    const client = new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}})
+    render(<QueryClientProvider client={client}>
+      <Workspace.Provider value={{api,records:[current,previous]} as unknown as Desk}>
+        <Compare c={current}/>
+      </Workspace.Provider>
+    </QueryClientProvider>)
+    fireEvent.change(screen.getByLabelText('Compare with'),{target:{value:'db-1'}})
+    if (claimed) {
+      expect(await screen.findByRole('alert',{},{timeout:10000})).toHaveTextContent('does not match the selected record')
+    } else {
+      await screen.findByRole('heading',{name:'Different'},{timeout:10000})
+      expect(screen.getByText('Environment · Changed')).toBeInTheDocument()
+      expect(screen.getByText('Release · Changed')).toBeInTheDocument()
+      expect(screen.getByText('Tools · Same')).toBeInTheDocument()
+    }
+  })
 
 it('binds the seven exact plans and explains both write orders, stalls, read-before-write and reset',async () => {
   const all = await Promise.all(cases.map((_,i) => detail(i+1)))
@@ -158,7 +217,7 @@ it('validates canonical bytes and distinct runner and database identities before
 it.each([false,true])('pairs and opens the verified report after one authorization, lost acknowledgment = %s',{timeout:50000},async lost => {
   const {rows,job,wrapper} = await observedJob()
   const [parent,...children] = rows
-  const draft = {...parent,attempts:[],execution_status:'draft',verdict:null,observed:null,check:null,repair_ready:false,replay_ready:false}
+  const draft = {...parent,attempts:[],execution_status:'draft',verdict:null,observed:null,check:null,evidence_state:'none',repair_ready:false,replay_ready:false}
   let paired=false,saved=false,started=0,jobs=0,decision=false
   const scope = {workspace_id:'lab',display_name:'AXI-Lite studies',generation:'1',release_id:release,
     expires_at:Math.floor(Date.now()/1000)+3600,checked_at:Math.floor(Date.now()/1000),capabilities:{data:'ready',simulation:'ready',queue:'ready',export:'ready'}}

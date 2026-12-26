@@ -17,6 +17,12 @@ import { Transactions } from './Transactions'
 import { hex, ledger } from './ledger'
 import { Compare, Evidence } from './Evidence'
 
+const evidenceAdvice = {
+  missing:'Published evidence is missing. Check the workspace storage in the launcher and restore the matching backup before reopening this attempt.',
+  damaged:'Evidence verification failed. The files or their recorded identities could not be verified. Preserve the current workspace and check a known-good backup.',
+  unpublished:'Evidence was not published. Partial output may be quarantined. Check the execution events and launcher status before starting a fresh investigation.',
+}
+
 export function Outcome({c}:{c:Summary}) {
   return <div className="iv-actions"><span>{label(c.execution_status)}</span>
     {c.execution_status === 'completed' && c.verdict === 'property_failure' ? <span className="iv-badge iv-bad">Property failure</span> :
@@ -43,7 +49,7 @@ function Study({c,page}:{c:Detail;page:Page}) {
   const [confirm,set] = useState<'replay'|'cancel'>()
   const live = active(c.execution_status), checked = measured(c), draft = c.execution_status === 'draft' && !c.job_id
   const enabled = runnable(scope) && c.release_id === scope.release_id
-  const jobID = page.job ?? c.job_id
+  const jobID = c.evidence_unavailable ? null : page.job ?? c.job_id
   const parentID = c.original_attempt_id ?? attempt(c)
   const jobKey = ['job',parentID,jobID]
   const related = records.find(row => row.id === c.id)?.jobs ?? []
@@ -61,7 +67,7 @@ function Study({c,page}:{c:Detail;page:Page}) {
     },refetchInterval:q => q.state.data?.state === 'active' ? 2000:false,
   })
   const job = list.data
-  const parent = useQuery({queryKey:['parent',parentID],enabled:!!c.job_id,queryFn:({signal}) => byAttempt(api,parentID,signal)})
+  const parent = useQuery({queryKey:['parent',parentID],enabled:!!jobID && !!c.job_id,queryFn:({signal}) => byAttempt(api,parentID,signal)})
   const originalStudy = c.job_id ? parent.data : c
   const [edge,pick] = useSaved('edge.'+(attempt(c) ?? c.id)+'.'+c.execution_status,sig?.first_cycle ?? ([plans[1],plans[2],plans[3]].includes(c.plan_hash) ? 7 : 0),
     i => Number.isInteger(i) && !!c.stimulus[i])
@@ -87,7 +93,9 @@ function Study({c,page}:{c:Detail;page:Page}) {
     if (parent.error) void parent.refetch()
   }}/><button onClick={() => open(home)}>View history</button></>
   if (jobID && (!job || !originalStudy)) return <p role="status">Binding the repair and parent attempt…</p>
-  const panel = page.panel ?? (checked ? c.source_attempt_id ? 'Compare':'Timing' : draft ? 'Inputs':'Events')
+  const blocked = c.evidence_state === 'verified' || c.evidence_state === 'none' ? null : evidenceAdvice[c.evidence_state]
+  const panel = blocked && !['Inputs','Source','Identity'].includes(page.panel ?? '') ? 'Events' :
+    page.panel ?? (checked ? c.source_attempt_id ? 'Compare':'Timing' : draft ? 'Inputs':'Events')
   const show = (view:Panel) => open(locationFor(c,view,jobID ?? undefined))
   const available:Panel[] = ['Inputs','Source','Events','Identity']
   if (checked) available.splice(0,0,'Timing','Transactions','Compare','Evidence')
@@ -97,7 +105,7 @@ function Study({c,page}:{c:Detail;page:Page}) {
   const read = checked && sig?.failure_class === 'axil.read_value' ? ledger(c).rows[sig.first_cycle].response : undefined
   const pin = read && sig ? c.observed![sig.first_cycle] : undefined
   return <>
-    {job && originalStudy && <CaseSelector job={job} parent={originalStudy} c={c}/>}
+    {!blocked && job && originalStudy && <CaseSelector job={job} parent={originalStudy} c={c}/>}
     <div className="iv-row iv-title">
       <div><p className="iv-kicker">RTL / AXI-Lite registers / {c.ordinal ? 'Case '+c.ordinal : draft ? 'Saved draft' : c.source_attempt_id ? 'Replay' : 'Original'}</p>
         <div className="iv-headline"><h1>{panel === 'Report' ? 'Repair report' : panel === 'Checks' ? 'Seven checks' :
@@ -106,7 +114,8 @@ function Study({c,page}:{c:Detail;page:Page}) {
         <p>{c.ordinal ? title(c)+' · ' : ''}{c.stimulus.length} {checked ? 'sampled · '+c.check!.checked_cycles+' checked' : 'planned edges'} · {a ? 'Attempt':'Campaign'} <code>{short(a?.id ?? c.id)}</code> · Input <code>{short(c.stimulus_sha256)}</code></p>
       </div>
       <div className="iv-actions">
-        {repairView ? <button onClick={() => open(locationFor(c))}>Back to investigation</button> : <>
+        {blocked ? <button onClick={() => open(home)}>View history</button> :
+          repairView ? <button onClick={() => open(locationFor(c))}>Back to investigation</button> : <>
           {draft && <button className="iv-primary" disabled={busy || !enabled} onClick={() => command('start')}>
             {c.project_id === original ? 'Run original':'Run reference'} <Icon name="arrow"/></button>}
           {plans.slice(0,2).includes(c.plan_hash) && !c.job_id &&
@@ -120,8 +129,7 @@ function Study({c,page}:{c:Detail;page:Page}) {
         </>}
       </div>
     </div>
-    {c.evidence_unavailable && <div className="fx-notice" role="alert">Evidence unavailable or quarantined. The saved verdict remains in History.
-      Timing, replay and downloads are blocked. Check the evidence store in the launcher.</div>}
+    {blocked && <div className="fx-notice" role="alert">{blocked} Timing, replay, repair and downloads are blocked.</div>}
     {c.release_id !== scope.release_id && <p className="fx-notice">The release changed. Review the recorded study or create a fresh draft.</p>}
     {checked && c.replay_reason && (runnable(scope) || c.replay_reason !== scope.reason) &&
       <p className="fx-strip">{c.replay_reason}</p>}

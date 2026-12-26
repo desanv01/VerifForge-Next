@@ -1,4 +1,5 @@
 """In-process AxiLite HTTP and lease checks using synthetic inputs. No simulator or queue."""
+from datetime import timedelta
 from hashlib import sha256
 import json
 import time
@@ -10,8 +11,8 @@ import pytest
 from sqlalchemy import select
 
 from veriforge.api.axi_lite_workbench import create_app
-from veriforge.core import axi_lite_evidence, axi_lite_execution, axi_lite_runtime
-from veriforge.core.database import Dispatch
+from veriforge.core import axi_lite_evidence, axi_lite_execution, axi_lite_runtime, service
+from veriforge.core.database import Attempt, Dispatch, now
 from veriforge.core.axi_lite_repair import REQUEST
 
 ORIGIN = "http://127.0.0.1:49122"
@@ -134,6 +135,63 @@ def _run(db, root, attempt_id, runner=None):
                                                   runner=runner or synthetic_runner)
     assert result == {"accepted": True}, result
     assert not axi_lite_execution.execute_attempt(attempt_id, sessions=db[1], root=root, runner=None)["accepted"]
+
+
+def _assert_blocked(client, key, state, root):
+    url = f"/api/attempts/{key}"
+    response = client.get(url)
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["evidence_state"] == state and detail["evidence_unavailable"]
+    assert not detail["repair_ready"] and not detail["replay_ready"]
+    assert detail["attempts"][0]["result"] is None and not detail["findings"]
+    assert detail["observed"] is detail["check"] is detail["comparison"] is None
+    assert root.name not in response.text and "private-output" not in response.text
+    for suffix in ("/artifacts", "/samples.csv", "/repairs/preview"):
+        assert client.get(url + suffix).status_code == 409
+    for suffix in ("/replay", "/exports"):
+        assert client.post(url + suffix, headers={"Idempotency-Key": str(uuid4())}).status_code == 409
+    return detail
+
+
+def test_evidence_readback_distinguishes_missing_and_damaged(workspace, db, tmp_path):
+    client, body, _, _ = workspace
+    draft = client.post("/api/campaigns", json=body).json()
+    assert draft["evidence_state"] == "none" and not draft["evidence_unavailable"]
+    key = client.post(f"/api/campaigns/{draft['id']}/start").json()["attempts"][0]["id"]
+    _run(db, tmp_path, key)
+    url = f"/api/attempts/{key}"
+    assert client.get(url).json()["evidence_state"] == "verified"
+    replay = client.post(url + "/replay", headers={"Idempotency-Key": str(uuid4())})
+    child = replay.json()["attempts"][0]["id"]
+    _run(db, tmp_path, child)
+    directory = tmp_path / key
+    path = directory / "dump.vcd"
+    original = path.read_bytes()
+    path.write_bytes(b"private-output")
+    assert _assert_blocked(client, key, "damaged", tmp_path)["verdict"] == "design_mismatch"
+    path.unlink()
+    _assert_blocked(client, key, "missing", tmp_path)
+    assert client.get(f"/api/attempts/{child}").json()["evidence_state"] == "missing"
+    path.write_bytes(original)
+    moved = directory.rename(tmp_path / "private-output")
+    _assert_blocked(client, key, "missing", tmp_path)
+    moved.rename(directory)
+    assert client.get(url).json()["evidence_state"] == "verified"
+
+
+def test_interrupted_attempt_is_unpublished_even_with_partial_files(workspace, db, tmp_path):
+    client, body, _, _ = workspace
+    draft = client.post("/api/campaigns", json=body).json()
+    key = client.post(f"/api/campaigns/{draft['id']}/start").json()["attempts"][0]["id"]
+    with db[1].begin() as session:
+        service.claim(session, key)
+        session.get(Attempt, key).heartbeat_at = now() - timedelta(seconds=60)
+    with db[1].begin() as session:
+        assert service.recover_stale(session, stale_seconds=45) == 1
+    (tmp_path / key).mkdir()
+    (tmp_path / key / "private-output").write_bytes(b"partial")
+    assert _assert_blocked(client, key, "unpublished", tmp_path)["execution_status"] == "interrupted"
 
 
 @pytest.fixture

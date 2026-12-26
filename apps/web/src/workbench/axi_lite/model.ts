@@ -72,13 +72,14 @@ export type Summary = {
 }
 export type Detail = Preview & Summary & {
   release_id:string; job_id:string|null; ordinal:number|null; original_attempt_id:string|null
+  evidence_state:'none'|'verified'|'missing'|'damaged'|'unpublished'
   evidence_unavailable:boolean; replay_ready:boolean; replay_reason:string|null; repair_ready:boolean
   check:Check|null; observed:Pin[]|null; comparison:Comparison|null; contract_snapshot:object
 }
 export const attempt = (c:Summary) => c.attempts[0]?.id
 export const title = (c:Summary) => variant(c.project_id) + (c.source_attempt_id ? ' · Replay' : '')
 export const design = (c:Summary) => ['pass_within_scope','design_mismatch','property_failure'].includes(c.verdict ?? '')
-export const measured = (c:Detail) => !c.evidence_unavailable && c.execution_status === 'completed' &&
+export const measured = (c:Detail) => c.evidence_state === 'verified' && !c.evidence_unavailable && c.execution_status === 'completed' &&
   design(c)
 export const sorted = (value:unknown) => JSON.stringify(value,(_key,v) =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k,v[k]])) : v)
@@ -114,7 +115,11 @@ export function checkSummary(c:Summary) {
 
 const unsigned = (n:number,bits:number) => Number.isInteger(n) && n >= 0 && n < 2**bits
 export function checkMeasurements(c:Detail) {
-  if (!measured(c)) return requireMatch(c.check === null && c.observed === null && !c.replay_ready && !c.repair_ready)
+  const blocked = ['missing','damaged','unpublished'].includes(c.evidence_state)
+  requireMatch(c.evidence_unavailable === blocked)
+  if (!measured(c)) return requireMatch((blocked || c.evidence_state === 'none' && !design(c)) &&
+    c.check === null && c.observed === null && c.comparison === null && !c.replay_ready && !c.repair_ready &&
+    (!blocked || c.attempts.every(a => a.result == null)))
   const a = c.attempts[0], r = a?.result, m = c.observed, check = c.check
   requireMatch(Array.isArray(m) && m.length === c.stimulus.length && r?.usage.cycles === m.length && r.verdict === c.verdict &&
     r.execution_status === 'completed' && a.execution_status === 'completed' && a.verdict === c.verdict &&

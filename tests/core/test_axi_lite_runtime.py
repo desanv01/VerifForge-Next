@@ -11,9 +11,9 @@ from sqlalchemy import select
 
 from veriforge.contracts import AttemptResult
 from veriforge.core import axi_lite_execution as live, axi_lite_runtime as runtime
-from veriforge.core import axi_lite_profile as profile, repair_jobs, service
+from veriforge.core import artifacts, axi_lite_profile as profile, axi_lite_transport, repair_jobs, service
 from veriforge.core.catalog import seed_catalog
-from veriforge.core.database import Attempt, Base, Dispatch, RunEvent, make_engine, now, session_factory
+from veriforge.core.database import Attempt, Base, Dispatch, EvidenceExport, RunEvent, make_engine, now, session_factory
 
 
 @pytest.fixture
@@ -103,6 +103,57 @@ def test_only_unsent_intents_are_retried_and_expired_claim_is_fenced(pending, tm
     runner.assert_not_called()
     with sessions() as db:
         assert db.get(Attempt, key).execution_status == "interrupted"
+
+
+@pytest.mark.parametrize("kind", ["attempt", "export"])
+@pytest.mark.parametrize("loss", ["readiness", "headroom"])
+def test_consumed_delivery_fences_queued_lease_once(pending, monkeypatch, tmp_path, kind, loss):
+    from tests.axi_lite.test_studies import synthetic_runner
+
+    sessions, key = pending
+    broker = Mock()
+    monkeypatch.setattr(runtime, "worker_sessions", lambda: sessions)
+    if kind == "export":
+        assert live.execute_attempt(key, runner=synthetic_runner, sessions=sessions, root=tmp_path)["accepted"]
+        with sessions.begin() as db:
+            job = artifacts.request_export(db, key, str(uuid4()))
+            live.admit_export(db, job, runtime.current(), root=tmp_path)
+            key = job.id
+    runtime.dispatch_pending(sessions, broker)
+    enqueue = broker.enqueue if kind == "attempt" else broker.enqueue_export
+    enqueue.assert_called_once_with(key)
+    with sessions() as db:
+        intent = db.get(Dispatch if kind == "attempt" else EvidenceExport, key)
+        assert intent.sent_at
+        lease = db.get(Attempt if kind == "attempt" else EvidenceExport, key).lease
+
+    effect = Mock()
+    monkeypatch.setattr(axi_lite_transport, "simulate", effect)
+    monkeypatch.setattr(artifacts, "execute_export", effect)
+    with monkeypatch.context() as outage:
+        if loss == "readiness":
+            flags = runtime.readiness()
+            flags["simulator" if kind == "attempt" else "export"] = False
+            outage.setattr(runtime, "readiness", lambda: flags)
+        else:
+            outage.setattr(runtime, "_worker_deadline", time.monotonic() + runtime.TIMEOUT[kind] - 1)
+        assert runtime.deliver(kind, key) == {"accepted": False}
+    runtime.dispatch_pending(sessions, broker)
+    assert runtime.deliver(kind, key) == {"accepted": False}
+    effect.assert_not_called()
+    enqueue.assert_called_once_with(key)
+    with sessions() as db:
+        if kind == "attempt":
+            result, campaign = live.attempt(db, key)
+            assert result.execution_status == campaign.execution_status == "interrupted"
+            assert result.result is None and campaign.verdict is None
+            assert live.event(db, campaign, "attempt.interrupted")["attempt_id"] == key
+            assert not live.event(db, campaign, "attempt.running")
+        else:
+            result = live.export(db, key)
+            assert result.status == "failed" and result.error_type == "ClaimUnavailable"
+            assert result.started_at is None and result.sha256 is None
+        assert result.lease != lease and result.finished_at is not None
 
 
 @pytest.mark.parametrize("failure", ["build_error", "timeout", "resource_limit", "revoked", "orphan"])

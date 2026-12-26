@@ -222,6 +222,10 @@ class StudyRuntime(Runtime):
         if self.sql(self.count) != "0":
             self.admin("revoke")
         require(self.sql(self.count) == "0", "Interrupted work still pending.")
+        if self.profile == AXI_LITE:
+            from .publications import reconcile
+            return reconcile(self)
+        return True
 
     def drain(self):
         if self.state.get("compute") and self.state["services"].get("api"):
