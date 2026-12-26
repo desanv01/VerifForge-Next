@@ -18,7 +18,11 @@ def git(*args):
     return invoke(["git", *args], step="Verify installed Git inputs")
 
 
-def install(online=False, *, execution=False):
+def install(online=False, *, execution=False, profile=None):
+    if execution:
+        from execution.profile import FIFO, ARITHMETIC
+        profile = profile or FIFO
+        require(profile in (FIFO, ARITHMETIC), "Unsupported installation.")
     engine_id = engine()
     head = git("rev-parse", "HEAD").decode().strip()
     paths = PATHS + (["scripts/execution", "infra/rtl/Dockerfile"] if execution else [])
@@ -52,7 +56,7 @@ def install(online=False, *, execution=False):
         shutil.copytree(web / "dist", context / "web", symlinks=True)
         pins = {"head": head, "files": files(context)}
         save(context / "pins.json", pins)
-        tag = ("vf-fifo-app:" if execution else "vf-daily-app:") + head[:16]
+        tag = (f"vf-{profile.slug}-app:" if execution else "vf-daily-app:") + head[:16]
         cli("build", "--network", "none", "--build-arg", "BASE=" + base, "-t", tag,
             "-f", "infra/app/Dockerfile.daily", ".", cwd=context, limit=300, step="Package installed reader")
         require(git("rev-parse", "HEAD").decode().strip() == head and not git("status", "--porcelain", "--", *paths),
@@ -63,7 +67,7 @@ def install(online=False, *, execution=False):
                        compose=digest((ROOT / "compose.daily.yaml").read_bytes()))
         if execution:
             from execution.install import publish
-            return publish(context, release, online)
+            return publish(context, release, online, profile)
         save(HOME / "Installations" / (head + ".json"), release)
         save(HOME / "installed.json", release)
         return {"state": "installed", "release": head, "image": release["image"]}

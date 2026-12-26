@@ -1,4 +1,4 @@
-"""Windows launcher for recorded workspaces and explicitly enabled FIFO studies."""
+"""Windows launcher for recorded workspaces and explicitly enabled RTL studies."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -9,6 +9,7 @@ import time
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from execution.profile import ARITHMETIC, FIFO
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
 from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
@@ -21,6 +22,8 @@ FIFO_ACTIONS = tuple("fifo-" + name for name in (
     "install", "create", "history", "enable", "restart-api", "status", "stop", "cancel-stop",
     "backup", "restore", "recover", "use-installed", "rollback"))
 
+STUDY_ACTIONS = FIFO_ACTIONS + tuple(name.replace("fifo-", "arithmetic-") for name in FIFO_ACTIONS)
+
 
 def audit(ws, action, outcome, start):
     path = ws.record.parent / ws.owner / "events.json"
@@ -32,9 +35,9 @@ def audit(ws, action, outcome, start):
 
 def run(args):
     action = args.action
-    if action in FIFO_ACTIONS:
-        from execution.workspace import run as run_fifo
-        return run_fifo(args)
+    if action in STUDY_ACTIONS:
+        from execution.workspace import run as run_studies
+        return run_studies(args)
     if action == "install":
         return install(args.online)
     root = local_path(args.workspace)
@@ -79,13 +82,14 @@ def display(args):
         result = run(args)
         if args.json:
             print(json.dumps(result, sort_keys=True))
-        elif args.action in FIFO_ACTIONS and "url" in result:
-            from execution.workspace import select as select_fifo
-            print("FIFO studies   |  ", "Execution enabled" if result["compute"] else "Read-only history")
+        elif args.action in STUDY_ACTIONS and "url" in result:
+            from execution.workspace import select as select_study
+            profile = FIFO if args.action in FIFO_ACTIONS else ARITHMETIC
+            print(profile.label, "studies   |  ", "Execution enabled" if result["compute"] else "Read-only history")
             print(result["url"])
             if sys.stdout.isatty():
-                session = read(select_fifo(local_path(args.workspace)).control / "session.json")
-                require(session["generation"] == result["generation"], "Session changed. Reopen FIFO studies.")
+                session = read(select_study(local_path(args.workspace), profile).control / "session.json")
+                require(session["generation"] == result["generation"], "Session changed. Reopen the workspace.")
                 print("Pair this browser with code", session["pairing_code"], "(private)")
             if not args.no_browser:
                 webbrowser.open(result["url"])
@@ -123,36 +127,43 @@ def display(args):
         return 1
 
 
-def fifo_menu(args):
+def study_menu(args, profile):
     from argparse import Namespace
-    from execution.workspace import DEFAULT as fifo_default
     item = Namespace(**vars(args))
-    item.workspace = fifo_default
+    item.workspace = profile.default
     while True:
-        print("\nFIFO studies   |  ", item.workspace)
+        print(f"\n{profile.label} studies   |  ", item.workspace)
         print(" 1  Open history only     2  Enable real runs     3  Status")
         print(" 4  Stop when idle        5  Cancel and stop      6  Backup")
-        print(" 7  Install FIFO          8  Create workspace     9  Choose folder")
+        print(" 7  Install release          8  Create workspace     9  Choose folder")
+        print(" T  Restore to new folder K  Roll back after backup")
         print(" A  Restart API           U  Use installed release after backup")
         print(" R  Recover and stop      B  Back to recorded investigations")
         option = input("Choose an action (Enter for history): ").strip().lower() or "1"
         if option == "b":
             return
         if option == "9":
-            item.workspace = Path(input("FIFO folder: ").strip().strip('"') or item.workspace)
+            item.workspace = Path(input("Workspace folder: ").strip().strip('"') or item.workspace)
             continue
         action = {"1": "history", "2": "enable", "3": "status", "4": "stop", "5": "cancel-stop",
                   "6": "backup", "7": "install", "8": "create", "r": "recover",
-                  "a": "restart-api", "u": "use-installed"}.get(option)
+                  "a": "restart-api", "u": "use-installed", "k": "rollback", "t": "restore"}.get(option)
         if not action:
             continue
-        if action == "enable" and input("Allow this local session to run FIFO simulations and exports? [y/N] ").lower() != "y":
+        if action == "enable" and input(f"Allow this local session to run {profile.label} simulations and exports? [y/N] ").lower() != "y":
             continue
         if action == "install":
             item.online = input("Download dependencies instead of using the reviewed local cache? [y/N] ").lower() == "y"
         if action in {"cancel-stop", "recover"} and input("Revoke pending work and stop this workspace? [y/N] ").lower() != "y":
             continue
-        item.action = "fifo-" + action
+        item.snapshot = None
+        if action == "restore":
+            item.snapshot = input("Verified snapshot directory: ").strip().strip('"')
+            target = input("New, separate workspace folder: ").strip().strip('"')
+            if not item.snapshot or not target:
+                continue
+            item.workspace = Path(target)
+        item.action = profile.slug + "-" + action
         display(item)
 
 
@@ -168,20 +179,21 @@ def menu(args):
         print(" 4  Choose folder          5  Create workspace             6  Install")
         print(" 7  Restart reader         8  Restart database             9  Backup")
         print(" R  Recover setup          V  Verify saved records         L  Logs")
-        print(" W  Withdraw access        A  Approve access               Q  Close menu")
+        print(" W  Withdraw access        P  Approve access               Q  Close menu")
+        print(" A  Arithmetic studies   |   Multiplier, repair and evidence")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
             return 0
-        if option == "f":
-            fifo_menu(args)
+        if option in ("a", "f"):
+            study_menu(args, ARITHMETIC if option == "a" else FIFO)
             continue
         if option == "4":
             args.workspace = input("Existing or new local folder: ").strip().strip('"') or args.workspace
             continue
         args.action = {"1": "open", "2": "status", "3": "stop", "5": "create", "6": "install",
                        "7": "restart-api", "8": "restart-db", "9": "backup", "r": "recover",
-                       "v": "verify", "l": "logs", "w": "withdraw", "a": "approve"}.get(option)
+                       "v": "verify", "l": "logs", "w": "withdraw", "p": "approve"}.get(option)
         if not args.action:
             continue
         if args.action == "create":
@@ -212,7 +224,7 @@ def menu(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", choices=ACTIONS + FIFO_ACTIONS)
+    parser.add_argument("action", nargs="?", choices=ACTIONS + STUDY_ACTIONS)
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--packet", type=Path, help="Explicitly approve and import the pinned STATUS input directory")
     parser.add_argument("--snapshot", type=Path, help="Registered backup to verify in a new clone")
@@ -225,11 +237,10 @@ def main():
     if args.action in {"create", "restore", "retire-clone", "approve", "use-installed", "rollback-release",
                        "enroll-fifo", "withdraw-fifo"} and not args.workspace:
         parser.error("Specify the exact target with --workspace.")
-    if args.packet and args.action != "create" or args.snapshot and args.action not in {"restore", "fifo-restore"}:
+    if args.packet and args.action != "create" or args.snapshot and args.action not in {"restore", "fifo-restore", "arithmetic-restore"}:
         parser.error("--packet is only for create and --snapshot is only for restore.")
-    if not args.workspace and args.action in FIFO_ACTIONS:
-        from execution.workspace import DEFAULT as fifo_default
-        args.workspace = fifo_default
+    if not args.workspace and args.action in STUDY_ACTIONS:
+        args.workspace = (FIFO if args.action in FIFO_ACTIONS else ARITHMETIC).default
     if not args.workspace:
         args.workspace = DEFAULT
         try:

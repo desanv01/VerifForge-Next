@@ -24,6 +24,7 @@ src/veriforge/rtl/runner.py text eol=lf
 src/veriforge/rtl/sim_job.py text eol=lf
 src/veriforge/rtl/sim_test.py text eol=lf
 infra/app/execution/** text eol=lf
+infra/app/arithmetic/** text eol=lf
 src/veriforge/arithmetic/oracle.py text eol=lf
 src/veriforge/axi_lite/oracle.py text eol=lf
 targets/fifo/fifo.sv text eol=lf
