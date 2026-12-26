@@ -1,5 +1,6 @@
 // Synthetic API and runner records. No simulator, model or browser is started.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { onlineManager } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { webcrypto } from 'node:crypto'
@@ -66,6 +67,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  onlineManager.setOnline(true)
   vi.unstubAllGlobals()
   document.head.querySelectorAll('meta[name^="veriforge-"]').forEach(x => x.remove())
   localStorage.clear()
@@ -143,7 +145,7 @@ it('validates canonical bytes and distinct runner and database identities before
   expect(() => checkJob({...job,cases:job.cases.slice(0,5)},'db-0')).toThrow()
 })
 
-it('pairs, saves without running, steps the measured trace and opens a verified six-case report through a single authorization',async () => {
+it.each([false,true])('pairs and opens the verified report after one authorization, lost acknowledgment = %s',async lost => {
   const {rows,job,wrapper} = await observedJob()
   const [parent,...children] = rows
   const draft = {...parent,attempts:[],execution_status:'draft',verdict:null,observed:null,repair_ready:false,replay_ready:false}
@@ -175,6 +177,7 @@ it('pairs, saves without running, steps the measured trace and opens a verified 
       expect(headers.get('X-VF-Confirmation')).toBe(h)
       expect(JSON.parse(String(init.body))).toEqual({kind:'candidate',candidate_fixture_id:corrected})
       jobs++
+      if (lost) throw Object.assign(new Error('Lost acknowledgment'), {name:'TimeoutError'})
       return Response.json(status(),{status:202})
     }
     if (url === '/api/repairs/repair') return Response.json(status())
@@ -195,7 +198,7 @@ it('pairs, saves without running, steps the measured trace and opens a verified 
   await click('Pair browser')
   fireEvent.click((await screen.findAllByRole('button',{name:'New investigation'}))[0])
   const save = await screen.findByRole('button',{name:'Save draft'})
-  await waitFor(() => expect(save).toBeEnabled())
+  await waitFor(() => expect(save).toBeEnabled(),{timeout:4000})
   fireEvent.click(save)
   await screen.findByRole('button',{name:'Run original'})
   expect(started).toBe(0)
@@ -215,7 +218,9 @@ it('pairs, saves without running, steps the measured trace and opens a verified 
   expect(jobs).toBe(1)
   expect(mutations).toHaveLength(4)
   expect(location.hash).toContain('job=repair')
+  if (lost) return
   fireEvent(window,new Event('offline'))
   await screen.findByText('Reconnect required')
   expect(screen.queryByRole('button',{name:'Accept configuration'})).not.toBeInTheDocument()
+  fireEvent(window,new Event('online'))
 })

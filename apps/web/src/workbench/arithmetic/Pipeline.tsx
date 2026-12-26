@@ -81,10 +81,21 @@ export function Pipeline({c,edge,pick,source}:{c:Detail;edge:number;pick:(i:numb
     const area = plot.current
     const button = area?.querySelector<HTMLButtonElement>('[aria-pressed=true]')
     if (!area || !button) return
-    const label = area.firstElementChild!.clientWidth
-    const width = area.clientWidth - label
-    if (button.offsetLeft < area.scrollLeft || button.offsetLeft + button.offsetWidth > area.scrollLeft + width)
-      area.scrollLeft = button.offsetLeft - (width-button.offsetWidth)/2
+    const reveal = () => {
+      const width = area.clientWidth - (area.firstElementChild?.clientWidth ?? 0)
+      if (width > 0 && (button.offsetLeft < area.scrollLeft ||
+          button.offsetLeft + button.offsetWidth > area.scrollLeft + width)) {
+        area.scrollLeft = button.offsetLeft - (width-button.offsetWidth)/2
+      }
+    }
+    reveal()
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(reveal)
+      observer.observe(area)
+      return () => observer.disconnect()
+    }
+    window.addEventListener('resize',reveal)
+    return () => window.removeEventListener('resize',reveal)
   },[edge,zoom,table,base,side])
   const mark = marks.includes(edge)
   const changed = mismatch(c.expected[edge],c.observed![edge])

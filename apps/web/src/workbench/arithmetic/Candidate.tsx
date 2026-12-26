@@ -93,8 +93,9 @@ export function Diff({p}:{p:Preview}) {
 }
 
 export function Candidate({c}:{c:Detail}) {
-  const {api,busy,scope,mutate,open} = useDesk()
+  const {api,busy,scope,mutate,open,records} = useDesk()
   const id = attempt(c)
+  const active = records.find(item => item.id === c.id)?.jobs?.find(j => j.execution_status === 'active')
   const preview = useQuery({queryKey:['proposal',id],queryFn:({signal}) => proposal(api,c,signal)})
   const p = preview.data
   if (preview.error) return <Notice error={preview.error} retry={preview.refetch}/>
@@ -105,12 +106,22 @@ export function Candidate({c}:{c:Detail}) {
       const path = '/attempts/'+id+'/repairs'
       // A lost acknowledgment may already have left a durable active job.
       const {items} = await api.read<{items:unknown[]}>(path)
-      const pending = items.map(x => checkJob(x,id)).find(j => j.state === 'active')
+      const prior = items.map(x => checkJob(x,id))
+      const pending = prior.find(j => j.state === 'active')
       if (pending) return open(jobPage(c,pending.id))
       const raw = await api.submit(path,{kind:'candidate',candidate_fixture_id:corrected},value => {
         const j = checkJob(value,id)
         requireMatch(j.originalHash === p.original_result_hash && j.policyHash === p.policy_hash && j.suite === p.suite_hash)
-      },p.confirmation)
+      },p.confirmation,async () => {
+        // Read back a single new matching job. Never retry a POST on a timer.
+        const saved = await api.read<{items:unknown[]}>(path)
+        const added = saved.items.filter(value => {
+          const job = checkJob(value,id)
+          return !prior.some(old => old.id === job.id)
+        })
+        requireMatch(added.length === 1)
+        return added[0]
+      })
       open(jobPage(c,checkJob(raw,id).id))
     })
   }
@@ -130,7 +141,8 @@ export function Candidate({c}:{c:Detail}) {
     ]}/></details>
     <div className="iv-row ar-action"><div><strong>Parent {short(id)} · 30 s per simulation</strong>
       <p>One local repair job with a 30-minute deadline. No RTL edits.</p></div>
-      <button className="iv-primary" disabled={busy || !runnable(scope) || c.release_id !== scope.release_id}
-        onClick={authorize}>Authorize six checks <Icon name="arrow"/></button></div>
+      {active ? <button className="iv-primary" onClick={() => open(jobPage(c,active.job_id))}>Open six checks</button> :
+        <button className="iv-primary" disabled={busy || !runnable(scope) || c.release_id !== scope.release_id}
+          onClick={authorize}>{busy ? 'Checking authorization…':'Authorize six checks'} <Icon name="arrow"/></button>}</div>
   </>
 }

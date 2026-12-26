@@ -35,7 +35,10 @@ type Options = { body?: object; key?: string; signal?: AbortSignal; confirmation
 async function request(path: string, session: AbortSignal, csrf?: string, options: Options = {}) {
   const { body, key } = options
   const zip = body instanceof Blob
-  const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(zip ? 30000 : 15000)])
+  // Verification can re-open seven evidence sets on a Windows bind mount.
+  // This only bounds the HTTP wait. The native and job clocks are independent.
+  const evidence = arithmetic() && /^\/(attempts|campaigns|repairs|exports)\//.test(path)
+  const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(evidence ? 120000 : zip ? 30000 : 15000)])
   const tab = proof()
   const headers: Record<string,string> = {}
   if (tab && path !== '/runtime/pair') headers['X-VF-Tab'] = tab
@@ -119,7 +122,8 @@ export class Client {
 
   // Retry only on another deliberate action. Keep the operation key if the
   // acknowledgement was lost. A subsequent confirmed action gets a fresh key.
-  async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string) {
+  async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string,
+                  recoverTimeout?: () => Promise<T>) {
     const hash = await sha256(new TextEncoder().encode(JSON.stringify(confirmation ? [path,body,confirmation] : [path,body])).buffer)
     const keyName = (arithmetic() ? 'vf.arithmetic.request.' : 'vf.request.') + this.session.workspace_id + '.' + hash
     let key = pending.get(keyName)
@@ -127,7 +131,13 @@ export class Client {
     if (!key || !/^[0-9a-f-]{36}$/.test(key)) key = crypto.randomUUID()
     pending.set(keyName,key)
     try { sessionStorage.setItem(keyName,key) } catch { /* Memory fallback. */ }
-    const value = await this.read<T>(path, { body, key, confirmation, expectedStatus:confirmation ? 202 : undefined })
+    let value: T
+    try {
+      value = await this.read<T>(path, { body, key, confirmation, expectedStatus:confirmation ? 202 : undefined })
+    } catch (error) {
+      if (this.signal.aborted || !recoverTimeout || !(error instanceof Error) || error.name !== 'TimeoutError') throw error
+      value = await recoverTimeout()
+    }
     await validate(value)
     pending.delete(keyName)
     try { sessionStorage.removeItem(keyName) } catch { /* Memory fallback. */ }
