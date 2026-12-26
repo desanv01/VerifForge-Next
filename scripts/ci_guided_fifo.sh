@@ -64,7 +64,7 @@ from pathlib import Path
 import json, secrets, time, sys
 Path(sys.argv[1]).write_text(json.dumps(dict(workspace_id=secrets.token_hex(16), generation=secrets.token_hex(16),
     display_name="Guided CI", port=8000, pairing_code=f"{secrets.randbelow(100000000):08d}",
-    compute=True, expires_at=int(time.time()) + 1200)))
+    compute=True, expires_at=int(time.time()) + 3600)))
 PY
 docker run -d "${locked[@]}" "${temp[@]}" --name "$prefix-broker" --user 1000:1000 -v "$work/broker:/broker" \
   --tmpfs /data:rw,noexec,nosuid,nodev,size=16m --entrypoint valkey-server valkey/valkey:8.1.4-alpine \

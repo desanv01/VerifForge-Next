@@ -73,6 +73,23 @@ def test_pre_edge_admission_and_held_output():
     assert [row["data"] for row in expected] == [0, 0, 0, 0, 0, 255, 255, 2, 0, 0]
 
 
+def test_new_occupancy_requires_a_subsequent_edge():
+    first = dict(seed=1, operations=CONTROL)
+    changed = [*CONTROL[:2], cycle(5, write=True), *CONTROL[3:]]
+    tail = [*CONTROL, cycle(6, write=True), cycle(7, write=True), CONTROL[3]]
+    assert audit.occupied_resets(first) == {1}
+    assert audit.occupied_resets(dict(seed=2, operations=changed)) == {2}
+    assert audit.occupied_resets(dict(seed=2, operations=tail)) == {1}
+    assert audit.occupied_resets(dict(seed=2, operations=tail + [cycle()])) == {1, 2}
+
+
+def test_no_free_accepted_reply():
+    counters = dict(prompt_tokens=20, completion_tokens=0, total_tokens=20,
+                    prompt_cache_hit_tokens=10, prompt_cache_miss_tokens=10)
+    with pytest.raises(ValueError, match="usage"):
+        audit.metering(counters, 1798329600)
+
+
 @pytest.mark.parametrize("index,change", [
     (0, {"reset": False}), (2, {"write": 1}), (2, {"read": None}),
     (2, {"value": True}), (2, {"value": 256}), (2, {"value": -1}),

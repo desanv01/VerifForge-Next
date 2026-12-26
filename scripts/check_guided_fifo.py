@@ -243,7 +243,7 @@ def metering(raw, created):
                            "prompt_cache_miss_tokens")
     prompt, output, total, hit, miss = counters.values()
     require(all(type(v) is int and v >= 0 for v in counters.values())
-            and 0 < prompt == hit + miss <= 8192 and output <= 1536 and total == prompt + output,
+            and 0 < prompt == hit + miss <= 8192 and 0 < output <= 1536 and total == prompt + output,
             "provider usage")
     cached = raw.get("prompt_tokens_details", {}).get("cached_tokens", hit)
     reasoning = raw.get("completion_tokens_details", {}).get("reasoning_tokens", 0)
@@ -265,7 +265,9 @@ def proposal_plan(project, proposal):
     inputs, expected, occupancy, resets = program(proposal["seed"], proposal["operations"])
     plan = dict(schema_version="1", experiment_id="guided-" + identifier(proposal["id"]), fixture_id=project,
                 contract_id="fifo-v1", target="fifo", objective_ids=["FIFO_BEHAVIOR"], seed=proposal["seed"],
-                operations=proposal["operations"], parameters=dict(width=8, depth=4),
+                # The runner stores typed field order. JSONB key order is not a wire format.
+                operations=[fields(row, "op reset write read value") for row in proposal["operations"]],
+                parameters=dict(width=8, depth=4),
                 budget=dict(max_cycles=100, wall_time_seconds=120.0, max_artifact_bytes=LIMIT))
     exact(proposal["occupancy"], occupancy, "projected occupancy")
     require(proposal["stimulus_sha256"] == digest(inputs) and proposal["plan_sha256"] == digest(plan),
@@ -273,11 +275,18 @@ def proposal_plan(project, proposal):
     return plan, inputs, expected, resets
 
 
+def occupied_resets(proposal):
+    """A new value or seed alone does not exercise a different reset condition."""
+    inputs, _, occupancy, _ = program(proposal["seed"], proposal["operations"])
+    return {occupancy[i - 1] for i in range(1, len(inputs) - 1)
+            if occupancy[i - 1] and all(inputs[i][k] for k in ("reset", "write", "read"))}
+
+
 def check_call(inv, call, proposal, feedback):
     number = 2 if feedback else 1
     require(call["state"] == "accepted" and not call["reason"]
             and call["invocation"] == call["round"] == proposal["round"] == number
-            and call["created_at"] <= call["invoked_at"] < call["expires_at"] <= inv["expires_at"]
+            and inv["created_at"] <= call["created_at"] <= call["invoked_at"] < call["expires_at"] <= inv["expires_at"]
             and call["expires_at"] - call["created_at"] <= 300
             and call["invoked_at"] <= proposal["created_at"] < min(call["invoked_at"] + 100, inv["expires_at"])
             and proposal["call_id"] == call["id"] and proposal["origin"] == "model"
@@ -616,7 +625,8 @@ def check_history(inv, calls, proposals, runs, feedback, events):
     require(len(events) == len(expected), "history length")
     for index, (event, (kind, target, pin)) in enumerate(zip(events, expected, strict=True), 1):
         require(event["revision"] == index and event["kind"] == kind and event["object_id"] == target
-                and event["request_hash"] == pin and bool(event["request_key"]) == bool(pin),
+                and event["request_hash"] == pin and bool(event["request_key"]) == bool(pin)
+                and (kind == "replay" or inv["created_at"] <= event["created_at"] < inv["expires_at"]),
                 "approval timeline " + kind)
 
 
@@ -628,7 +638,7 @@ def investigation(sql, http, key, mode, evidence, control):
     inv = one(sql["guided_investigations"], id=identifier(key))
     require(inv["mode"] == mode and re.fullmatch("sha256:[0-9a-f]{64}", inv["release_id"])
             and re.fullmatch("[0-9a-f]{40}", inv["app_release"]) and inv["workspace_id"] and inv["generation"]
-            and inv["expires_at"] == inv["created_at"] + 1800
+            and 0 < inv["expires_at"] - inv["created_at"] <= 1800
             and inv["project_id"] == ("fifo_correct" if control else "fifo_reset_bug"), "workspace identity")
     proposals = children("proposals", "round")
     calls = children("calls", "round")
@@ -649,7 +659,8 @@ def investigation(sql, http, key, mode, evidence, control):
         require(feedback["attempt_id"] == runs[0]["attempt_id"], "foreign feedback")
         check_call(inv, calls[1], proposals[1], feedback)
         proposal_plan(inv["project_id"], proposals[1])
-        require(proposals[1]["stimulus_sha256"] != first["stimulus_sha256"]
+        require(occupied_resets(proposals[1]) - occupied_resets(first)
+                and proposals[1]["stimulus_sha256"] != first["stimulus_sha256"]
                 and calls[0]["identity"]["id"] != calls[1]["identity"]["id"], "repeated response or stimulus")
     view = dict(inv, feedback=feedback, revision=len(events), proposals=proposals, runs=[],
                 events=[fields(e, "kind object_id created_at revision") for e in events],
@@ -673,6 +684,7 @@ def investigation(sql, http, key, mode, evidence, control):
     view.update(report_sha256=sha(report), report_size=len(report))
     exact(parse(http(path)), view, "investigation projection")
     return dict(id=key, report_sha256=sha(report), report_size=len(report), runs=summaries,
+                reset_occupancies=[sorted(occupied_resets(p)) for p in proposals],
                 feedback_sha256=feedback and feedback["sha256"], calls=[
                     fields(c, "id round sha256 response_sha256 usage identity") for c in calls],
                 **fields(inv, "workspace_id generation release_id app_release"))
