@@ -1,0 +1,6 @@
+local all postgres peer
+local veriforge vf_api peer map=guided
+local veriforge vf_worker peer map=guided
+local veriforge vf_history peer map=guided
+local veriforge vf_guided peer map=guided
+local all all reject

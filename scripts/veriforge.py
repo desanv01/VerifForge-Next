@@ -9,7 +9,7 @@ import time
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from execution.profile import ARITHMETIC, AXI_LITE, FIFO, PROFILES, for_action
+from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, PROFILES, for_action
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
 from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
@@ -20,9 +20,9 @@ ACTIONS = ("install", "create", "open", "status", "reconnect", "restart-api", "r
 DEFAULT_PACKET = ROOT / ".coordination/group-02/install/evidence"
 STUDY_ACTIONS = tuple(profile.slug + "-" + name for profile in PROFILES for name in (
     "install", "create", "history", "enable", "restart-api", "status", "stop", "cancel-stop",
-    "backup", "restore", "recover", "use-installed", "rollback"))
+    "backup", "restore", "recover", "use-installed", "rollback")) + ("guided-provider",)
 
-STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE}
+STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED}
 
 
 def audit(ws, action, outcome, start):
@@ -139,6 +139,8 @@ def study_menu(args, profile):
         print(" T  Restore to new folder K  Roll back after backup")
         print(" A  Restart API           U  Use installed release after backup")
         print(" R  Recover and stop      B  Back to recorded investigations")
+        if profile == GUIDED:
+            print(" M  Review one pending request in this console")
         option = input("Choose an action (Enter for history): ").strip().lower() or "1"
         if option == "b":
             return
@@ -148,8 +150,12 @@ def study_menu(args, profile):
         action = {"1": "history", "2": "enable", "3": "status", "4": "stop", "5": "cancel-stop",
                   "6": "backup", "7": "install", "8": "create", "r": "recover",
                   "a": "restart-api", "u": "use-installed", "k": "rollback", "t": "restore"}.get(option)
+        if profile == GUIDED and option == "m":
+            action = "provider"
         if not action:
             continue
+        item.rehearsal = (action == "create" and profile == GUIDED and
+                          input("Create an offline rehearsal workspace only? [y/N] ").lower() == "y")
         if action == "enable" and input(f"Allow this local session to run {profile.label} simulations and exports? [y/N] ").lower() != "y":
             continue
         if action == "install":
@@ -182,6 +188,7 @@ def menu(args):
         print(" W  Withdraw access        P  Approve access               Q  Close menu")
         print(" A  Arithmetic studies   |   Multiplier, repair and evidence")
         print(" X  AXI-Lite studies     |   Register channels, byte strobes and repair")
+        print(" G  Guided FIFO studies  |   Reviewed proposals and checked feedback")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
@@ -232,7 +239,10 @@ def main():
     parser.add_argument("--json", action="store_true", help="Machine output, no browser or pairing code")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--online", action="store_true", help="Allow package downloads during Install")
+    parser.add_argument("--rehearsal", action="store_true", help="Create a permanently offline Guided FIFO workspace")
     args = parser.parse_args()
+    if args.rehearsal and args.action != "guided-create":
+        parser.error("--rehearsal is only for guided-create.")
     if sys.version_info < (3, 12) or os.name != "nt":
         parser.error("Use Windows with Python 3.12 or newer.")
     if args.action in {"create", "restore", "retire-clone", "approve", "use-installed", "rollback-release",

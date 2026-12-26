@@ -21,11 +21,19 @@ repair_jobs repair_cases eda_repair_jobs""".split()
 
 # Only fixed schema-15 names are interpolated. No table, command or SQL comes
 # from the archive manifest. Digest ordered row hashes to retain multiplicity.
-_ROWS = " UNION ALL ".join(f"""
+_GUIDED_TABLES = """guided_investigations guided_calls guided_proposals guided_runs
+guided_feedback guided_events guided_slot""".split()
+
+
+def _rows(tables):
+    return " UNION ALL ".join(f"""
     SELECT '{table}' AS name, count(*) AS n,
            encode(sha256(convert_to(coalesce(string_agg(h, '' ORDER BY h), ''),'UTF8')),'hex') AS pin
     FROM (SELECT encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') AS h FROM public.{table} r) s
-""" for table in _TABLES)
+""" for table in tables)
+
+
+_ROWS = _rows(_TABLES)
 
 # Compare logical definitions, independent of physical relation OIDs, heap order
 # and cluster-local ACLs. The new cluster gets its own grants after restoration.
@@ -86,10 +94,19 @@ def _canonical_check(expression):
 
 def _census(ws, *, fifo_studies=False):
     sql = _CENSUS
+    tables = _TABLES
     if fifo_studies:
         sql = sql.replace("NOT rolcanlogin FROM pg_roles WHERE rolname='vf_writer'",
                           "count(*)=2 AND NOT bool_or(rolcanlogin) FROM pg_roles WHERE rolname IN ('vf_api','vf_worker')")
         sql = sql.replace("usename='vf_writer'", "usename IN ('vf_api','vf_worker')")
+        if getattr(getattr(ws, "profile", None), "slug", None) == "guided":
+            tables = _TABLES + _GUIDED_TABLES
+            sql = (sql.replace(_ROWS, _rows(tables))
+                   .replace("count(*)=2 AND NOT bool_or", "count(*)=3 AND NOT bool_or")
+                   .replace("('vf_api','vf_worker')", "('vf_api','vf_worker','vf_guided')"))
+            sql = sql.replace("'sealed',", """'sealed',
+                (SELECT count(*)=34 FROM pg_class WHERE relnamespace='public'::regnamespace
+                    AND relkind IN ('r','p','f')) AND""")
     census = json.loads(ws.sql(sql))
     definitions = census.pop("definitions")
     # Require an exact round trip before normalizing the narrow PG16 rendering.
@@ -100,7 +117,7 @@ def _census(ws, *, fifo_studies=False):
         if item[0] == "constraint" and item[4].startswith("CHECK ("):
             item[4] = _canonical_check(item[4])
     census["schema_sha256"] = fingerprint()
-    require(census["sealed"] is True and set(census["tables"]) == set(_TABLES),
+    require(census["sealed"] is True and set(census["tables"]) == set(tables),
             "Unsettled writer or invalid schema. Check workspace recovery.")
     return census
 

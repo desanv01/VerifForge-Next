@@ -1,7 +1,7 @@
 """Pin the runtime images separately. Installation never changes a workspace."""
 import json
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, PROFILES
 from daily.support import ROOT, Hold, cli, digest, files, image_id, read, require, save
 
 BROKER = "valkey/valkey:8.1.4-alpine"
@@ -10,7 +10,7 @@ BROKER = "valkey/valkey:8.1.4-alpine"
 def publish(context, release, online, profile=FIFO):
     require(profile in PROFILES, "Unsupported installation.")
     active = profile.installed
-    dockerfile = "infra/app/Dockerfile." + ("execution" if profile == FIFO else profile.slug)
+    dockerfile = "infra/app/Dockerfile." + ("execution" if profile.adapter == "fifo" else profile.slug)
     if online:
         # The normal reader's online dependencies intentionally have no compiler.
         cli("pull", BROKER, limit=300, step="Download Valkey")
@@ -22,12 +22,12 @@ def publish(context, release, online, profile=FIFO):
         require(image_id(base) == "sha256:77b0dc7eade4fd6d180704d4d82f692168c3209608b1fe6826a3a18b953e6ded",
                 "Check the approved cached RTL toolchain.")
     source = files(context)
-    paths = ("src/veriforge/contracts/", "src/veriforge/rtl/", f"targets/{profile.slug}/")
+    paths = ("src/veriforge/contracts/", "src/veriforge/rtl/", f"targets/{profile.adapter}/")
     if profile in (ARITHMETIC, AXI_LITE):
         paths += (f"src/veriforge/{profile.slug}/", f"src/veriforge/core/{profile.slug}_profile.py")
     identities = {key: value for key, value in source.items() if key.startswith(paths) or
                   key in {"src/veriforge/__init__.py", "src/veriforge/core/__init__.py",
-                          f"src/veriforge/core/{profile.slug}_transport.py", dockerfile}}
+                          f"src/veriforge/core/{profile.adapter}_transport.py", dockerfile}}
     toolchain = image_id(base)
     inputs = digest(json.dumps([toolchain, identities], sort_keys=True).encode())
     simulator = f"vf-{profile.slug}-sim:" + inputs[:24]
@@ -45,7 +45,7 @@ def publish(context, release, online, profile=FIFO):
             "-t", simulator, "-f", dockerfile, ".", cwd=context, limit=300,
             step="Package verified study simulator")
         require(image_id(base) == toolchain, "Simulator base changed during installation.")
-    if profile in (ARITHMETIC, AXI_LITE):
+    if profile in (ARITHMETIC, AXI_LITE, GUIDED):
         release["profile"] = profile.slug
         # Verify imports and hashed inputs in both environments before switching
         # the installation pointer. No credentials, ports or workspace mounts.
@@ -53,14 +53,22 @@ def publish(context, release, online, profile=FIFO):
                  "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "python"]
         common = f"from veriforge.core import {profile.slug}_profile as p; p.preset(); "
         plans = "seven_plans" if profile == AXI_LITE else "six_plans"
-        app_versions = cli(*probe, release["image"], "-B", "-c", common +
+        app_check = (common +
             f"from veriforge.api import {profile.slug}_workbench; "
             f"from veriforge.core import {profile.slug}_runtime, {profile.slug}_evidence; "
-            f"[p.preview(x) for x in p.{plans}()]; "
+            f"[p.preview(x) for x in p.{plans}()]; ")
+        if profile == GUIDED:
+            common = ""
+            app_check = ("from veriforge.api import guided_workbench; "
+                         "from veriforge.core import fifo_runtime, guided_owner; ")
+            from guided.bridge import sender_pins
+            release["sender"] = sender_pins(context)
+            require(release["sender"] == sender_pins(ROOT), "Check the local Guided sender files.")
+        app_versions = cli(*probe, release["image"], "-B", "-c", app_check +
             "import json, importlib.metadata as m; print(json.dumps({k:m.version(k) for k in "
             "('fastapi','psycopg','SQLAlchemy','rq','pydantic')}))", step=f"Verify installed {profile.label} suite")
         sim_versions = cli(*probe, image_id(simulator), "-B", "-c", common +
-            f"from veriforge.core import {profile.slug}_transport; "
+            f"from veriforge.core import {profile.adapter}_transport; "
             "import cocotb, subprocess; from find_libpython import find_libpython; "
             "assert find_libpython() and cocotb.__version__ == '2.0.1'; "
             "import json, platform, pydantic; "

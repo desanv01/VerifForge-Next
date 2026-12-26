@@ -32,3 +32,9 @@ targets/axi_lite/witnesses/*.json text eol=lf
 targets/fifo/fifo.sv text eol=lf
 targets/arithmetic/multiplier.sv text eol=lf
 targets/axi_lite/registers.sv text eol=lf
+# Guided SQL policies and local sender inputs are byte-pinned on Windows.
+infra/app/guided/** text eol=lf
+scripts/guided/*.py text eol=lf
+src/veriforge/planner/flash.py text eol=lf
+src/veriforge/planner/guided_context.py text eol=lf
+src/veriforge/planner/usage.py text eol=lf

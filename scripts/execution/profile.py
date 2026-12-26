@@ -26,16 +26,20 @@ class Profile:
         return self.storage / "installed.json"
 
     @property
+    def adapter(self):
+        return "fifo" if self.slug == "guided" else self.slug
+
+    @property
     def release_env(self):
-        return f"VF_{self.slug.upper()}_RELEASE="
+        return f"VF_{self.adapter.upper()}_RELEASE="
 
     @property
     def worker(self):
-        return f"veriforge.core.{self.slug}_runtime"
+        return f"veriforge.core.{self.adapter}_runtime"
 
     @property
     def simulator(self):
-        return f"veriforge.core.{self.slug}_transport"
+        return f"veriforge.core.{self.adapter}_transport"
 
 
 FIFO = Profile("fifo", "FIFO", ROOT / "infra/app/execution", "veriforge.api.execution_workbench", 18005)
@@ -43,7 +47,9 @@ ARITHMETIC = Profile("arithmetic", "Arithmetic", ROOT / "infra/app/arithmetic",
                      "veriforge.api.arithmetic_workbench", 18006)
 AXI_LITE = Profile("axi_lite", "AXI-Lite", ROOT / "infra/app/axi_lite",
                    "veriforge.api.axi_lite_workbench", 18007)
-PROFILES = (FIFO, ARITHMETIC, AXI_LITE)
+GUIDED = Profile("guided", "Guided FIFO", ROOT / "infra/app/guided",
+                 "veriforge.api.guided_workbench", 18008)
+PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED)
 MARKERS = ("workspace.json", *(p.slug + ".json" for p in PROFILES))
 
 

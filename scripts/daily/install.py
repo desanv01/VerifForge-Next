@@ -26,12 +26,16 @@ def install(online=False, *, execution=False, profile=None):
     engine_id = engine()
     head = git("rev-parse", "HEAD").decode().strip()
     paths = PATHS + (["scripts/execution", "infra/rtl/Dockerfile"] if execution else [])
+    if execution and profile.slug == "guided":
+        paths.append("scripts/guided")
     require(not git("status", "--porcelain", "--", *paths), "Commit or preserve pending installation edits first.")
     print("Preparing the installed release", head[:12], flush=True)
     with tempfile.TemporaryDirectory(prefix="vf-build-") as tmp:
         context = Path(tmp)
         # Extract Git blobs in canonical form. Never send a checkout or private packet to Docker.
         sources = SOURCES + (["infra/rtl/Dockerfile"] if execution else [])
+        if execution and profile.slug == "guided":
+            sources.append("scripts/guided")
         payload = git("-c", "core.autocrlf=false", "archive", head, *sources)
         with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
             require(all(i.isdir() or i.isfile() for i in archive), "Unsupported build input link.")
