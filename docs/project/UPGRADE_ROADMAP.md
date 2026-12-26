@@ -1,8 +1,12 @@
 # VerifForge Next upgrade roadmap
 
+## AXI-Lite studies
+
+[Group 07](https://github.com/desanv01/VerifForge-Next/pull/95) adds a [paired four-register workspace](AXI_LITE_STUDIES.md) for a byte-strobe investigation, seven durable checks, channel timing, evidence and exact replay. The scope covers the reviewed 32-bit device with one outstanding read and write. Track installed acceptance and recovery in [issue #11](https://github.com/desanv01/VerifForge-Next/issues/11).
+
 ## Arithmetic studies
 
-[Group 06](https://github.com/desanv01/VerifForge-Next/pull/94) adds a [paired multiplier workspace](ARITHMETIC_STUDIES.md) with a durable six-case repair job, independent cycle and waveform checks, verified reports, linked replay and selected-attempt ZIPs. Execution is limited to the two reviewed unsigned 8-bit multiplier configurations with two cycles of latency. AXI-Lite requires separate planning and approval.
+[Group 06](https://github.com/desanv01/VerifForge-Next/pull/94) adds a [paired multiplier workspace](ARITHMETIC_STUDIES.md) with a durable six-case repair job, independent cycle and waveform checks, verified reports, linked replay and selected-attempt ZIPs. Execution is limited to the two reviewed unsigned 8-bit multiplier configurations with two cycles of latency.
 
 ## Live FIFO studies
 

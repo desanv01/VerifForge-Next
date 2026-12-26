@@ -8,7 +8,7 @@ import shutil
 from daily.backup import _census, _CONNECTION, _verified_dump
 from daily.support import HOME, ROOT, digest, docker, engine, exclusive, files, local_path, read, require, save
 from daily.workspace import reconcile_services
-from .profile import ARITHMETIC, FIFO
+from .profile import FIFO, MARKERS, PROFILES, for_action
 from .runtime import StudyRuntime, ROLES
 
 DEFAULT = FIFO.default
@@ -41,7 +41,7 @@ def snapshot(ws):
     ws.verify_install()
     server = ws.ensure_db()
     try:
-        ws.seal()
+        require(ws.seal(), "Missing or damaged evidence. Inspect history before taking a new backup.")
         census = _census(ws, fifo_studies=True)
         inventory = files(ws.artifacts)
         path = ws.profile.storage / "Backups" / secrets.token_hex(16)
@@ -68,11 +68,11 @@ def snapshot(ws):
 
 
 def create(root, engine_id, source=None, profile=FIFO):
-    require(root.parent != root and not root.is_relative_to(ROOT) and not root.is_relative_to(FIFO.storage)
-            and not root.is_relative_to(ARITHMETIC.storage)
-            and not root.is_relative_to(HOME / "Registry") and not root.is_relative_to(HOME / "Backups")
+    require(root.parent != root and not root.is_relative_to(ROOT)
+            and not any(root.is_relative_to(p.storage) for p in PROFILES)
+            and not any(root.is_relative_to(HOME / d) for d in ("Registry", "Backups", "BackupRegistry"))
             and not root.exists(), "Use a new personal folder outside project and controller storage.")
-    require(not any((p / marker).exists() for p in root.parents for marker in ("workspace.json", "fifo.json", "arithmetic.json")),
+    require(not any((p / marker).exists() for p in root.parents for marker in MARKERS),
             "Nested workspace refused.")
     saved = snapshot_info(source, profile)[0] if source else None
     release = saved["release"] if saved else read(profile.installed)
@@ -131,7 +131,7 @@ def setup(ws):
 
 
 def run(args):
-    profile = ARITHMETIC if args.action.startswith("arithmetic-") else FIFO
+    profile = for_action(args.action)
     action = args.action.removeprefix(profile.slug + "-")
     if action == "install":
         from daily.install import install
@@ -158,6 +158,7 @@ def run(args):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
             return {"workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
+                    "publications": ws.state.get("publications"),
                     "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute"),
                     "workspace_free_bytes": shutil.disk_usage(root).free,
                     "simulator_image": ws.release["simulator"], "versions": ws.release.get("versions")}

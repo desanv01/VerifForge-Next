@@ -1,0 +1,65 @@
+/* The plot has five aligned 64px bands. The top two lines in each band are
+   sampled VALID and READY. Payload and transfer text stay in the same column. */
+.axil { --ax-ready: #4265ab; }
+.axil[data-theme=dark] { --ax-ready: #a5bfff; }
+.axil .fx-graph path:nth-child(even) { stroke: var(--ax-ready); }
+.axil .fx-scale { flex-basis: 94px; }
+.axil .fx-scale > span, .axil .iv.iv .fx-graph button > span {
+  display: flex; flex-direction: column; height: 64px; justify-content: center; gap: 3px;
+}
+.axil .fx-scale > span { align-items: flex-start; }
+.axil .fx-scale b { font: 650 15px var(--mono); }
+.axil .fx-scale small { font-size: 12px; line-height: 1.2; color: var(--muted); }
+.axil .iv.iv .fx-graph button > span { padding-top: 26px; gap: 2px; }
+.axil .fx-graph button small { font-size: 11px; }
+.axil .fx-graph button[data-unchecked=true] { background: var(--canvas); }
+.axil .ax-fire { color: var(--accent); background: color-mix(in srgb,var(--accent) 8%,transparent); }
+.axil .ax-stall { color: var(--hot); background: repeating-linear-gradient(135deg,transparent 0 6px,var(--hot-bg) 6px 9px); }
+.axil .ax-legend { display: flex; gap: 8px 18px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+.axil .ax-legend span:nth-child(-n+2)::before {
+  content: ''; display: inline-block; width: 18px; height: 2px; margin-right: 5px; vertical-align: middle; background: var(--accent);
+}
+.axil .ax-legend span:nth-child(2)::before { background: var(--ax-ready); }
+.axil .ax-map { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 1px; background: var(--line); }
+.axil .ax-map > div { display: grid; gap: 5px; background: var(--canvas); padding: 14px; }
+.axil .iv.iv .ax-map code { color: var(--muted); font-size: 13px; }
+.axil .ax-transactions > div {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.25fr) minmax(0,.6fr);
+  padding: 8px 12px 14px; gap: 12px; align-items: center; border-bottom: 1px solid var(--line);
+}
+.axil .iv.iv .ax-transactions p, .axil .iv.iv .ax-inspector p { font-size: 13px; }
+.axil .ax-current { box-shadow: inset 3px 0 var(--accent); background: var(--canvas); }
+.axil .ax-inspector { gap: 12px; font-size: 14px; }
+.axil .ax-bytes, .axil .ax-registers { margin-block: 6px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.axil .ax-bytes > div, .axil .ax-registers > div {
+  display: grid; grid-template-columns: minmax(75px,2.3fr) repeat(4,minmax(0,1fr));
+  text-align: center; font: 13px/1.45 var(--mono);
+}
+.axil .ax-registers > div { grid-template-columns: 56px repeat(2,minmax(0,1fr)); font-size: 12px; }
+.axil .ax-inspector .ax-registers code { font-size: inherit; }
+.axil .ax-bytes > div > *, .axil .ax-registers > div > * { padding: 5px 0; }
+.axil .ax-bytes > div > :first-child, .axil .ax-registers > div > :first-child { text-align: left; padding-left: 7px; }
+.axil .ax-bytes > div:first-child, .axil .ax-registers > div:first-child { background: var(--canvas); color: var(--muted); }
+.axil .ax-bytes > div:nth-child(5) { border-top: 1px solid var(--line); }
+.axil .ax-bytes code { font-weight: 650; }
+.axil .iv.iv .ax-inspector .iv-bad { font-weight: 750; text-decoration: underline; }
+.axil .iv.iv .iv-table td { white-space: nowrap; }
+.axil .iv.iv .iv-table th:first-child { position: sticky; left: 0; }
+.axil .iv.iv .iv-table button { min-width: 38px; padding-inline: 6px; }
+.axil .iv.iv .iv-table button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+.axil .iv.iv .ar-diff code { overflow-wrap: anywhere; }
+.axil .iv.iv .ar-check { grid-template-columns: 1fr 100px 1.3fr; }
+.axil .iv.iv .ar-check > * { min-width: 0; overflow-wrap: anywhere; }
+@container (max-width: 720px) {
+  .axil .ax-transactions > div, .axil .iv.iv .ar-check { grid-template-columns: minmax(0,1fr); }
+  .axil .ax-map { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .axil .ax-map > div { padding: 9px; }
+  .axil .iv.iv .ax-map code { font-size: 12px; }
+  .axil .fx-scale { flex-basis: 76px; }
+  .axil .fx-scale small { font-size: 11px; }
+  .axil .fx-side .ax-inspector { max-width: 460px; }
+  .axil .ar-sticky { position: static; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .axil *, .axil *::after { scroll-behavior: auto; transition: none; animation: none; }
+}

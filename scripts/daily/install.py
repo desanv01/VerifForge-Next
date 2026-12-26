@@ -20,9 +20,9 @@ def git(*args):
 
 def install(online=False, *, execution=False, profile=None):
     if execution:
-        from execution.profile import FIFO, ARITHMETIC
+        from execution.profile import FIFO, PROFILES
         profile = profile or FIFO
-        require(profile in (FIFO, ARITHMETIC), "Unsupported installation.")
+        require(profile in PROFILES, "Unsupported installation.")
     engine_id = engine()
     head = git("rev-parse", "HEAD").decode().strip()
     paths = PATHS + (["scripts/execution", "infra/rtl/Dockerfile"] if execution else [])

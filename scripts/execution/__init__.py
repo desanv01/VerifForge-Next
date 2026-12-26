@@ -1,1 +1,1 @@
-"""Controller for the opt-in, independent FIFO studies workspace."""
+"""Controller for the opt-in, independent RTL studies workspaces."""

@@ -5,7 +5,7 @@ import secrets
 import time
 from urllib.request import build_opener, ProxyHandler
 
-from .profile import ARITHMETIC, FIFO
+from .profile import ARITHMETIC, AXI_LITE, FIFO, PROFILES
 from daily.runtime import Runtime, OP, OWNER, NoRedirect, choose_port
 from daily.support import ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
 
@@ -30,9 +30,10 @@ COUNT = """SELECT (SELECT count(*) FROM attempts WHERE execution_status IN ('que
 class StudyRuntime(Runtime):
     def __init__(self, state, profile=FIFO):
         super().__init__(state)
+        require(profile in PROFILES, "Unknown study profile.")
         self.profile = profile
         self.count = COUNT
-        if profile == ARITHMETIC:
+        if profile in (ARITHMETIC, AXI_LITE):
             self.count += " + (SELECT count(*) FROM repair_jobs WHERE status='active')"
         self.prefix = f"vf-{profile.slug}-" + self.owner
         self.record = profile.storage / "Registry" / (self.owner + ".json")
@@ -181,6 +182,8 @@ class StudyRuntime(Runtime):
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
                        port=choose_port(self.state.get("port", self.profile.port)), pairing_code=f"{secrets.randbelow(100000000):08d}",
                        compute=compute, expires_at=int(time.time()) + 28740)
+        if self.profile == AXI_LITE:
+            session["profile"] = self.profile.slug
         path = self.control / "session.json"
         (self.control / "drain").unlink(missing_ok=True)
         save(path, session)
@@ -219,6 +222,10 @@ class StudyRuntime(Runtime):
         if self.sql(self.count) != "0":
             self.admin("revoke")
         require(self.sql(self.count) == "0", "Interrupted work still pending.")
+        if self.profile == AXI_LITE:
+            from .publications import reconcile
+            return reconcile(self)
+        return True
 
     def drain(self):
         if self.state.get("compute") and self.state["services"].get("api"):

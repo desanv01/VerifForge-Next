@@ -1,0 +1,3 @@
+axi_lite daemon vf_api
+axi_lite bin vf_worker
+axi_lite daemon vf_history

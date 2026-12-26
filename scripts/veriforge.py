@@ -9,7 +9,7 @@ import time
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from execution.profile import ARITHMETIC, FIFO
+from execution.profile import ARITHMETIC, AXI_LITE, FIFO, PROFILES, for_action
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
 from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
@@ -18,11 +18,11 @@ ACTIONS = ("install", "create", "open", "status", "reconnect", "restart-api", "r
            "stop", "recover", "verify", "withdraw", "approve", "backup", "restore", "retire-clone", "logs",
            "use-installed", "rollback-release", "enroll-fifo", "withdraw-fifo")
 DEFAULT_PACKET = ROOT / ".coordination/group-02/install/evidence"
-FIFO_ACTIONS = tuple("fifo-" + name for name in (
+STUDY_ACTIONS = tuple(profile.slug + "-" + name for profile in PROFILES for name in (
     "install", "create", "history", "enable", "restart-api", "status", "stop", "cancel-stop",
     "backup", "restore", "recover", "use-installed", "rollback"))
 
-STUDY_ACTIONS = FIFO_ACTIONS + tuple(name.replace("fifo-", "arithmetic-") for name in FIFO_ACTIONS)
+STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE}
 
 
 def audit(ws, action, outcome, start):
@@ -84,7 +84,7 @@ def display(args):
             print(json.dumps(result, sort_keys=True))
         elif args.action in STUDY_ACTIONS and "url" in result:
             from execution.workspace import select as select_study
-            profile = FIFO if args.action in FIFO_ACTIONS else ARITHMETIC
+            profile = for_action(args.action)
             print(profile.label, "studies   |  ", "Execution enabled" if result["compute"] else "Read-only history")
             print(result["url"])
             if sys.stdout.isatty():
@@ -181,12 +181,13 @@ def menu(args):
         print(" R  Recover setup          V  Verify saved records         L  Logs")
         print(" W  Withdraw access        P  Approve access               Q  Close menu")
         print(" A  Arithmetic studies   |   Multiplier, repair and evidence")
+        print(" X  AXI-Lite studies     |   Register channels, byte strobes and repair")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
             return 0
-        if option in ("a", "f"):
-            study_menu(args, ARITHMETIC if option == "a" else FIFO)
+        if option in STUDY_MENU:
+            study_menu(args, STUDY_MENU[option])
             continue
         if option == "4":
             args.workspace = input("Existing or new local folder: ").strip().strip('"') or args.workspace
@@ -237,10 +238,10 @@ def main():
     if args.action in {"create", "restore", "retire-clone", "approve", "use-installed", "rollback-release",
                        "enroll-fifo", "withdraw-fifo"} and not args.workspace:
         parser.error("Specify the exact target with --workspace.")
-    if args.packet and args.action != "create" or args.snapshot and args.action not in {"restore", "fifo-restore", "arithmetic-restore"}:
+    if args.packet and args.action != "create" or args.snapshot and args.action not in {"restore", *(p.slug + "-restore" for p in PROFILES)}:
         parser.error("--packet is only for create and --snapshot is only for restore.")
     if not args.workspace and args.action in STUDY_ACTIONS:
-        args.workspace = (FIFO if args.action in FIFO_ACTIONS else ARITHMETIC).default
+        args.workspace = for_action(args.action).default
     if not args.workspace:
         args.workspace = DEFAULT
         try:

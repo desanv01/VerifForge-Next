@@ -22,6 +22,7 @@ jobs:
       python: ${{ steps.paths.outputs.python }}
       web: ${{ steps.paths.outputs.web }}
       arithmetic: ${{ steps.paths.outputs.arithmetic }}
+      axi_lite: ${{ steps.paths.outputs.axi_lite }}
       fifo: ${{ steps.paths.outputs.fifo }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +64,14 @@ jobs:
                                 'scripts/execution/', 'scripts/daily/'))
                   or p in ('pyproject.toml', 'uv.lock', 'infra/rtl/Dockerfile', 'scripts/veriforge.py',
                            'scripts/check_arithmetic_linux.py') for p in paths)
-              return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic}
+              axi_lite = shared or any(
+                  p.startswith(('src/veriforge/axi_lite/', 'src/veriforge/core/', 'src/veriforge/rtl/',
+                                'src/veriforge/contracts/', 'src/veriforge/adapters/', 'src/veriforge/api/',
+                                'src/veriforge/evidence/', 'infra/app/', 'targets/axi_lite/', 'tests/axi_lite/',
+                                'scripts/execution/', 'scripts/daily/'))
+                  or p in ('pyproject.toml', 'uv.lock', 'infra/rtl/Dockerfile', 'scripts/veriforge.py',
+                           'scripts/check_axi_lite_linux.py', 'scripts/ci_axi_application.py', '.gitattributes') for p in paths)
+              return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic, 'axi_lite': axi_lite}
 
           base = os.environ.get('BASE_SHA', '')
           head = os.environ['HEAD_SHA']
@@ -94,6 +102,7 @@ jobs:
     env:
       VF_REAL_RTL: '0'
       VF_ARITHMETIC_SIM_GATE: disabled
+      VF_AXI_LITE_SIM_GATE: disabled
       VERIFORGE_EVIDENCE_ACCEPTANCE: '0'
       VERIFORGE_REPLAY_ACCEPTANCE: '0'
     steps:
@@ -217,10 +226,38 @@ jobs:
       - if: always()
         run: docker rm -f veriforge-ci-multiplier >/dev/null 2>&1 || true
 
+  axi_lite:
+    name: Real Linux AXI-Lite smoke
+    needs: changes
+    if: needs.changes.outputs.axi_lite == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker build --tag veriforge-rtl:ci --file infra/rtl/Dockerfile .
+        timeout-minutes: 8
+      - name: Package the same generic Verilator runtime as AXI-Lite studies
+        run: docker build --network none --build-arg BASE=veriforge-rtl:ci -f infra/app/Dockerfile.axi_lite -t veriforge-axi_lite:ci .
+        timeout-minutes: 4
+      - name: Check four controls, three faults, mapped readback and replay on Verilator
+        timeout-minutes: 15
+        run: |
+          test "$(id -u)" -ne 0
+          docker run --pull never --rm --name veriforge-ci-axi-lite \
+            --user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 --memory 2g --cpus 2 \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE}/scripts/check_axi_lite_linux.py,target=/workspace/check.py,readonly" \
+            --entrypoint python veriforge-axi_lite:ci -B /workspace/check.py --installed
+      - if: always()
+        run: docker rm -f veriforge-ci-axi-lite >/dev/null 2>&1 || true
+
   gate:
     name: CI gate
     if: always()
-    needs: [changes, python, web, fifo, arithmetic]
+    needs: [changes, python, web, fifo, arithmetic, axi_lite]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -237,7 +274,7 @@ jobs:
           if results['changes']['result'] != 'success':
               raise SystemExit('Change selection failed')
           selected = results['changes'].get('outputs', {})
-          for name in ('python', 'web', 'fifo', 'arithmetic'):
+          for name in ('python', 'web', 'fifo', 'arithmetic', 'axi_lite'):
               if selected.get(name) not in ('true', 'false'):
                   raise SystemExit('A selection output is missing')
               if selected[name] == 'true' and results[name]['result'] != 'success':

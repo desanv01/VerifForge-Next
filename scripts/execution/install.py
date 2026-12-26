@@ -1,15 +1,16 @@
 """Pin the runtime images separately. Installation never changes a workspace."""
 import json
 
-from .profile import ARITHMETIC, FIFO
+from .profile import ARITHMETIC, AXI_LITE, FIFO, PROFILES
 from daily.support import ROOT, Hold, cli, digest, files, image_id, read, require, save
 
 BROKER = "valkey/valkey:8.1.4-alpine"
 
 
 def publish(context, release, online, profile=FIFO):
+    require(profile in PROFILES, "Unsupported installation.")
     active = profile.installed
-    dockerfile = "infra/app/Dockerfile." + ("arithmetic" if profile == ARITHMETIC else "execution")
+    dockerfile = "infra/app/Dockerfile." + ("execution" if profile == FIFO else profile.slug)
     if online:
         # The normal reader's online dependencies intentionally have no compiler.
         cli("pull", BROKER, limit=300, step="Download Valkey")
@@ -22,8 +23,8 @@ def publish(context, release, online, profile=FIFO):
                 "Check the approved cached RTL toolchain.")
     source = files(context)
     paths = ("src/veriforge/contracts/", "src/veriforge/rtl/", f"targets/{profile.slug}/")
-    if profile == ARITHMETIC:
-        paths += ("src/veriforge/arithmetic/", "src/veriforge/core/arithmetic_profile.py")
+    if profile in (ARITHMETIC, AXI_LITE):
+        paths += (f"src/veriforge/{profile.slug}/", f"src/veriforge/core/{profile.slug}_profile.py")
     identities = {key: value for key, value in source.items() if key.startswith(paths) or
                   key in {"src/veriforge/__init__.py", "src/veriforge/core/__init__.py",
                           f"src/veriforge/core/{profile.slug}_transport.py", dockerfile}}
@@ -44,21 +45,22 @@ def publish(context, release, online, profile=FIFO):
             "-t", simulator, "-f", dockerfile, ".", cwd=context, limit=300,
             step="Package verified study simulator")
         require(image_id(base) == toolchain, "Simulator base changed during installation.")
-    if profile == ARITHMETIC:
+    if profile in (ARITHMETIC, AXI_LITE):
         release["profile"] = profile.slug
         # Verify imports and hashed inputs in both environments before switching
         # the installation pointer. No credentials, ports or workspace mounts.
         probe = ["run", "--pull", "never", "--rm", "--network", "none", "--read-only",
                  "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "python"]
-        common = "from veriforge.core import arithmetic_profile as p; p.preset(); "
+        common = f"from veriforge.core import {profile.slug}_profile as p; p.preset(); "
+        plans = "seven_plans" if profile == AXI_LITE else "six_plans"
         app_versions = cli(*probe, release["image"], "-B", "-c", common +
-            "from veriforge.api import arithmetic_workbench; "
-            "from veriforge.core import arithmetic_runtime, arithmetic_evidence; "
-            "[p.preview(x) for x in p.six_plans()]; "
+            f"from veriforge.api import {profile.slug}_workbench; "
+            f"from veriforge.core import {profile.slug}_runtime, {profile.slug}_evidence; "
+            f"[p.preview(x) for x in p.{plans}()]; "
             "import json, importlib.metadata as m; print(json.dumps({k:m.version(k) for k in "
-            "('fastapi','psycopg','SQLAlchemy','rq','pydantic')}))", step="Verify installed arithmetic suite")
+            "('fastapi','psycopg','SQLAlchemy','rq','pydantic')}))", step=f"Verify installed {profile.label} suite")
         sim_versions = cli(*probe, image_id(simulator), "-B", "-c", common +
-            "from veriforge.core import arithmetic_transport; "
+            f"from veriforge.core import {profile.slug}_transport; "
             "import cocotb, subprocess; from find_libpython import find_libpython; "
             "assert find_libpython() and cocotb.__version__ == '2.0.1'; "
             "import json, platform, pydantic; "
@@ -66,7 +68,7 @@ def publish(context, release, online, profile=FIFO):
             "for k in ('verilator','g++','make')}; assert tools['verilator'].startswith('Verilator 5.042 '); "
             "print(json.dumps(dict(tools, python=platform.python_version(), cocotb=cocotb.__version__, "
             "pydantic=pydantic.__version__)))",
-            step="Verify installed arithmetic tools")
+            step=f"Verify installed {profile.label} tools")
         release["versions"] = {"app": json.loads(app_versions), "simulator": json.loads(sim_versions)}
     release.update(scheduler=image_id(BROKER), simulator=prior["simulator"] if reuse else image_id(simulator),
                    simulator_inputs=inputs, toolchain=toolchain,

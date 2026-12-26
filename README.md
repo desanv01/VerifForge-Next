@@ -18,6 +18,8 @@ A local engineering workbench for checking hardware and firmware behavior. Turn 
 
 ## Project status
 
+**Investigate ignored byte strobes on Windows.** Choose **X** in `VerifForge-Next.cmd` for [AXI-Lite studies](docs/project/AXI_LITE_STUDIES.md). Follow the write and read handshakes, compare byte lanes at cycle 7, and check a reviewed correction against seven cases. The workspace keeps its own database, evidence and replay history.
+
 **Investigate a multiplier on Windows.** Open `VerifForge-Next.cmd`, choose **A** and follow [Arithmetic studies](docs/project/ARITHMETIC_STUDIES.md). Reproduce the cycle-6 truncation, review a full-width configuration, run six checks and compare exact replays. The installed workflow uses a local worker and an independent checker. The recorded reader’s access approval is now **P**.
 
 **Run a fresh FIFO study on Windows.** Open `VerifForge-Next.cmd`, choose **F** and follow the [FIFO studies guide](docs/project/FIFO_STUDIES.md). Edit a directed input, run the correct or seeded reset variant with Verilator, inspect the independent cycle check, replay the saved stimulus and verify the selected evidence ZIP. The execution workspace has its own storage and an explicit history-only mode. No model key is required.
