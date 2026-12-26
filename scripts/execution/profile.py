@@ -41,3 +41,15 @@ class Profile:
 FIFO = Profile("fifo", "FIFO", ROOT / "infra/app/execution", "veriforge.api.execution_workbench", 18005)
 ARITHMETIC = Profile("arithmetic", "Arithmetic", ROOT / "infra/app/arithmetic",
                      "veriforge.api.arithmetic_workbench", 18006)
+AXI_LITE = Profile("axi_lite", "AXI-Lite", ROOT / "infra/app/axi_lite",
+                   "veriforge.api.axi_lite_workbench", 18007)
+PROFILES = (FIFO, ARITHMETIC, AXI_LITE)
+MARKERS = ("workspace.json", *(p.slug + ".json" for p in PROFILES))
+
+
+def for_action(action):
+    prefix, sep, operation = action.partition("-")
+    for profile in PROFILES:
+        if prefix == profile.slug and sep and operation:
+            return profile
+    raise ValueError("Unknown study action.")
