@@ -1,6 +1,7 @@
 """Real Linux arithmetic smoke. CI allowance is independent of installed repair limits."""
 import json
 from pathlib import Path
+import sys
 import tempfile
 
 from veriforge.arithmetic import oracle
@@ -31,6 +32,11 @@ def main():
                     or result.verdict != ("design_mismatch" if expected else "pass_within_scope")
                     or result != AttemptResult.model_validate_json((folder / "result.json").read_bytes())):
                 raise SystemExit("Missing or unexpected real simulator result")
+            if "--installed" in sys.argv:
+                log = (folder / "execution.log").read_text()
+                if ("Verilator runtime SHA256SUMS" not in log or "verilated.cpp" in log
+                        or not all(token in log for token in ("Vtop__ALL.cpp", "verilator.cpp", " -o multiplier"))):
+                    raise SystemExit("Expected fixed runtime, fresh model and link")
             stimulus = json.loads((folder / "stimulus.json").read_bytes())
             observed = json.loads((folder / "observed.json").read_bytes())
             diff = oracle.compare(oracle.expected_trace(stimulus), observed)

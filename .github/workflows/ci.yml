@@ -201,6 +201,9 @@ jobs:
           persist-credentials: false
       - run: docker build --tag veriforge-rtl:ci --file infra/rtl/Dockerfile .
         timeout-minutes: 8
+      - name: Package the same generic Verilator runtime as Arithmetic studies
+        run: docker build --network none --build-arg BASE=veriforge-rtl:ci -f infra/app/Dockerfile.arithmetic -t veriforge-arithmetic:ci .
+        timeout-minutes: 4
       - name: Check reference, truncation and latency on real Verilator
         timeout-minutes: 8
         run: |
@@ -209,10 +212,8 @@ jobs:
             --user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 128 --memory 2g --cpus 2 \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
-            --mount "type=bind,source=${GITHUB_WORKSPACE}/src,target=/workspace/src,readonly" \
-            --mount "type=bind,source=${GITHUB_WORKSPACE}/targets/arithmetic,target=/workspace/targets/arithmetic,readonly" \
             --mount "type=bind,source=${GITHUB_WORKSPACE}/scripts/check_arithmetic_linux.py,target=/workspace/check.py,readonly" \
-            --entrypoint python veriforge-rtl:ci -B /workspace/check.py
+            --entrypoint python veriforge-arithmetic:ci -B /workspace/check.py --installed
       - if: always()
         run: docker rm -f veriforge-ci-multiplier >/dev/null 2>&1 || true
 

@@ -158,7 +158,11 @@ def monitor(worker, stop):
                     timestamp=time.time(), generation=current()["generation"], release=os.environ["VF_ARITHMETIC_RELEASE"],
                     **flags)).encode())
                 os.fchmod(stage.fileno(), 0o644)
-            Path(stage.name).replace(HEALTH)
+            try:
+                Path(stage.name).replace(HEALTH)
+            except OSError:
+                Path(stage.name).unlink(missing_ok=True)
+                raise
         except OSError as exc:
             # API admission expires independently if its handoff cannot
             # refresh. Never infer worker loss from sharing violations.

@@ -13,7 +13,7 @@ def _support(build):
     """
     directory = Path("/opt/vf-arithmetic-runtime")
     if not directory.is_dir() or Path(__file__).resolve() != Path("/app/src/veriforge/arithmetic/sim_job.py"):
-        return
+        return []
     manifest = (directory / "SHA256SUMS").read_bytes()
     expected = dict(line.split()[::-1] for line in manifest.decode("ascii").splitlines())
     names = {"verilated" + suffix + ".o" for suffix in ("", "_dpi", "_vpi", "_vcd_c", "_threads")}
@@ -26,6 +26,11 @@ def _support(build):
         with (build / name).open("xb") as dest:
             dest.write(data)
     print("Verilator runtime SHA256SUMS", sha256(manifest).hexdigest(), flush=True)
+    # verilated.mk makes every global object depend on the new Vtop.mk.
+    # Link these as explicit inputs, leaving the generated design and
+    # cocotb harness in the normal fresh build rules.
+    os.environ["MAKEFLAGS"] += " VM_GLOBAL_FAST= VM_GLOBAL_SLOW="
+    return ["-LDFLAGS", " ".join(str(build / name) for name in sorted(names))]
 
 
 def main():
@@ -34,10 +39,10 @@ def main():
     # than to execute. Pin GNU Make's Verilator C++ optimization settings
     # here so this build policy is part of the recorded job hash.
     os.environ["MAKEFLAGS"] = "OPT_GLOBAL=-O0 OPT_FAST=-O0 OPT_SLOW=-O0"
-    _support(Path(job["build"]))
+    flags = _support(Path(job["build"]))
     runner = get_runner("verilator")
     runner.build(sources=[job["source"]], hdl_toplevel="multiplier", build_dir=job["build"],
-                 parameters=job["parameters"], build_args=["-Wno-fatal"], waves=True)
+                 parameters=job["parameters"], build_args=["-Wno-fatal", *flags], waves=True)
     (Path(job["output"]) / "built.marker").write_text("build completed; verdict pending")
     runner.test(hdl_toplevel="multiplier", test_module="veriforge.arithmetic.sim_test", build_dir=job["build"],
                 test_dir=job["output"], waves=True,
