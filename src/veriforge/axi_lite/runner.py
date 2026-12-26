@@ -130,7 +130,8 @@ def _tools():
             ToolVersion(name="python", version=platform.python_version())]
 
 
-def run_experiment(experiment: AxiLiteExperiment, output_dir: Path, *, cancel_event=None) -> AttemptResult:
+def run_experiment(experiment: AxiLiteExperiment, output_dir: Path, *, cancel_event=None,
+                   waves: bool = False) -> AttemptResult:
     experiment = AxiLiteExperiment.model_validate(experiment)
     output = Path(output_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -167,6 +168,8 @@ def run_experiment(experiment: AxiLiteExperiment, output_dir: Path, *, cancel_ev
             job = {"source": str(output / "registers.sv"), "build": scratch.name, "output": str(output),
                    "stimulus": str(output / "stimulus.json"), "observed": str(output / "observed.json"),
                    "parameters": {"MUTANT": FIXTURES[experiment.fixture_id]}}
+            if waves:
+                job["waves"] = True
             (output / "job.json").write_bytes(encoded(job))
             env = _environment()
             env.update(HOME=scratch.name, TMPDIR=scratch.name, CCACHE_DISABLE="1", PYTHONDONTWRITEBYTECODE="1")
