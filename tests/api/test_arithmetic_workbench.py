@@ -1,0 +1,261 @@
+"""In-process Arithmetic HTTP and lease checks using synthetic inputs. No simulator or queue."""
+from hashlib import sha256
+import json
+import time
+from unittest.mock import Mock
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import select
+
+from veriforge.api.arithmetic_workbench import create_app
+from veriforge.core import arithmetic_evidence, arithmetic_execution, arithmetic_runtime
+from veriforge.core.database import Dispatch
+from veriforge.core.arithmetic_repair import REQUEST
+
+ORIGIN = "http://127.0.0.1:49122"
+
+
+@pytest.fixture
+def workspace(db, tmp_path, monkeypatch):
+    launch = dict(workspace_id="test-arithmetic", generation="first", display_name="Arithmetic studies",
+                  port=49122, expires_at=int(time.time()) + 3600, pairing_code="12345678", compute=True)
+    ready = dict(queue=True, worker=True, simulator=True, export=True)
+    control = tmp_path / "session.json"
+    raw = json.dumps(launch).encode()
+    control.write_bytes(raw)
+    monkeypatch.setenv("VF_SESSION_SHA256", sha256(raw).hexdigest())
+    monkeypatch.setenv("VF_ARITHMETIC_RELEASE", "sha256:" + "c" * 64)
+    monkeypatch.setattr(arithmetic_runtime, "CONTROL", control)
+    monkeypatch.setattr(arithmetic_runtime, "readiness", lambda: ready)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_bytes(b"<html><head></head></html>")
+    app = create_app(db[0], web_root=tmp_path, artifact_root=tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert 'name="veriforge-profile" content="arithmetic"' in client.get("/").text
+        assert client.get("/api/projects").status_code == 401
+        client.headers["Origin"] = ORIGIN
+        paired = client.post("/api/runtime/pair", json={"code": launch["pairing_code"]}).json()
+        assert client.get("/api/projects").status_code == 401
+        client.headers.update({"X-VF-Tab": paired["tab_proof"], "X-CSRF-Token": paired["csrf_token"],
+                               "Idempotency-Key": "sample"})
+        projects = client.get("/api/projects").json()["items"]
+        assert [row["id"] for row in projects] == ["multiplier_data_bug", "multiplier_correct"]
+        body = {"project_id": projects[0]["id"]}
+        yield client, body, ready, control
+
+
+def test_scope_draft_and_queued_cancellation(workspace, db):
+    client, body, ready, control = workspace
+    path = "/api/campaigns"
+    assert client.post(path, json=body, headers={"Origin": "http://localhost"}).status_code == 403
+    assert client.post(path, json=body, headers={"X-CSRF-Token": "wrong"}).status_code == 403
+    assert client.get("/api/projects/multiplier_latency_bug").status_code == 404
+    assert client.get("/api/investigations").status_code == 404
+    assert client.post(path, json={**body, "project_id": "fifo_correct"}).status_code == 422
+    assert client.post(path, json={**body, "plan": {"operations": [{"op": "idle"}]}}).status_code == 422
+    preview = client.post(path + "/preview", json=body).json()
+    assert len(preview["expected"]) == 15
+    response = client.post(path, json=body)
+    assert response.status_code == 201, response.text
+    draft = response.json()
+    assert draft["attempts"] == [] and draft["stimulus_sha256"] == preview["stimulus_sha256"]
+    assert client.post(path, json=body).json()["id"] == draft["id"]
+    with db[1]() as session:
+        assert session.scalar(select(Dispatch)) is None
+    campaign = path + "/" + draft["id"]
+    ready["worker"] = False
+    assert client.post(campaign + "/start").status_code == 503
+    assert client.get(campaign).json()["execution_status"] == "draft"
+    ready["worker"] = True
+    queued = client.post(campaign + "/start").json()
+    assert queued["execution_status"] == "queued"
+    assert client.post(campaign + "/start").json() == queued
+    assert client.get(path).json()["items"][0]["attempts"][0]["id"] == queued["attempts"][0]["id"]
+    assert client.post(campaign + "/cancel").json()["verdict"] is None
+    key = queued["attempts"][0]["id"]
+    assert not arithmetic_execution.execute_attempt(key, runner=None, sessions=db[1])["accepted"]
+    assert client.post(f"/api/attempts/{key}/replay").status_code == 409
+    control.write_bytes(b"{}")
+    assert client.get(campaign).status_code == 401
+    assert client.get("/api/runtime/status").json()["state"] == "withdrawn"
+
+
+def test_claim_interruption_and_no_late_publication(workspace, db, tmp_path):
+    client, body, _, _ = workspace
+    draft = client.post("/api/campaigns", json=body).json()
+    path = "/api/campaigns/" + draft["id"]
+    key = client.post(path + "/start").json()["attempts"][0]["id"]
+    observations = []
+
+    def interrupt(experiment, output, *, cancel_event, stimulus_bytes, attempt_id):
+        duplicate = arithmetic_execution.execute_attempt(key, runner=None, sessions=db[1], root=tmp_path)
+        observations.append((duplicate, sha256(stimulus_bytes).hexdigest(),
+                             client.post(path + "/cancel").json()["execution_status"]))
+        raise InterruptedError
+
+    assert arithmetic_execution.execute_attempt(key, runner=interrupt, sessions=db[1], root=tmp_path) == {"accepted": False}
+    assert observations == [({"accepted": False}, draft["stimulus_sha256"], "cancelled")]
+    assert client.get(path).json()["attempts"][0]["result"] is None
+    events = client.get(path + "/events?after=1").json()["items"]
+    assert [event["kind"] for event in events].count("attempt.running") == 1
+    assert events[-1]["kind"] == "campaign.cancelled"
+
+
+def _run(db, root, attempt_id, runner=None):
+    from tests.arithmetic.test_studies import synthetic_runner
+
+    result = arithmetic_execution.execute_attempt(attempt_id, sessions=db[1], root=root,
+                                                  runner=runner or synthetic_runner)
+    assert result == {"accepted": True}, result
+    assert not arithmetic_execution.execute_attempt(attempt_id, sessions=db[1], root=root, runner=None)["accepted"]
+
+
+@pytest.fixture
+def job(workspace, db, tmp_path):
+    client, body, ready, _ = workspace
+    draft = client.post("/api/campaigns", json=body).json()
+    started = client.post(f"/api/campaigns/{draft['id']}/start").json()
+    key = started["attempts"][0]["id"]
+    _run(db, tmp_path, key)
+    base = f"/api/attempts/{key}"
+    detail = client.get(base).json()
+    assert detail["repair_ready"] and detail["observed"][6]["product"] == 1
+    url = base + "/repairs"
+    preview = client.get(url + "/preview")
+    assert preview.status_code == 200, preview.text
+    plans = preview.json()
+    assert [case["cycle_count"] for case in plans["cases"]] == [15, 15, 15, 16, 5, 6]
+    assert plans["reserved_cycles"] == 72 and plans["limits"]["max_wall_seconds"] == 1800
+    assert client.post(url, json=REQUEST).status_code == 422
+    headers = {"X-VF-Confirmation": plans["confirmation"], "Idempotency-Key": "approve"}
+    assert client.post(url, headers={**headers, "X-VF-Confirmation": "bad"}, json=REQUEST).status_code == 409
+    assert client.post(url, headers=headers, json={**REQUEST, "max_attempts": 7}).status_code == 422
+    ready["worker"] = False
+    assert client.post(url, headers=headers, json=REQUEST).status_code == 503
+    ready["worker"] = True
+    accepted = client.post(url, headers=headers, json=REQUEST)
+    assert accepted.status_code == 202, accepted.text
+    result = accepted.json()
+    assert client.post(url, headers=headers, json=REQUEST).json()["job_id"] == result["job_id"]
+    assert client.get(url).json()["items"] == [result]
+    assert client.get("/api/campaigns").json()["items"][0]["jobs"][0]["job_id"] == result["job_id"]
+    assert [case["status"] for case in result["cases"]] == ["queued", *(["planned"] * 5)]
+    assert client.get(f"/api/repairs/{result['job_id']}/report").status_code == 409
+    return result
+
+
+def test_synthetic_six_checks_decision_replay_exports(job, workspace, db, tmp_path):
+    client = workspace[0]
+    url = f"/api/repairs/{job['job_id']}"
+    for n in range(6):
+        case = job["cases"][n]
+        assert case["status"] == "queued", job["reason"]
+        assert client.post(f"/api/campaigns/{case['campaign_id']}/start").status_code == 409
+        assert client.post(f"/api/campaigns/{case['campaign_id']}/cancel").status_code == 409
+        _run(db, tmp_path, case["attempt_id"])
+        arithmetic_runtime.advance(db[1], root=tmp_path)
+        job = client.get(url).json()
+        assert job["cases"][n]["status"] == "completed", job["reason"]
+    assert job["reason"] == "validated_under_checks"
+    report = client.get(url + "/report")
+    assert report.status_code == 200, report.text
+    wire = report.json()
+    digest = sha256(wire["canonical_json"].encode()).hexdigest()
+    assert digest == wire["sha256"] == job["report_hash"]
+    assert not wire["report"]["physical_cleanup_verified"] and not wire["report"]["operational_acceptance"]
+    assert json.loads(wire["canonical_json"]) == wire["report"]
+    decision = {"report_hash": digest, "decision": "accept"}
+    assert client.post(url + "/decision", json={**decision, "report_hash": "wrong"}).status_code == 409
+    for _ in range(2):
+        assert len(client.post(url + "/decision", json=decision).json()["decisions"]) == 1
+    assert client.post(url + "/decision", json={**decision, "decision": "reject"}).status_code == 409
+    assert client.get(url + "/report").json() == wire
+    files = []
+    for key in (job["original_attempt_id"], job["cases"][1]["attempt_id"]):
+        base = f"/api/attempts/{key}"
+        client.headers["Idempotency-Key"] = key
+        replay = client.post(base + "/replay")
+        assert replay.status_code == 202, replay.text
+        fresh = replay.json()["attempts"][0]["id"]
+        _run(db, tmp_path, fresh)
+        comparison = client.get(f"{base}/compare/{fresh}").json()
+        assert comparison["exact_replay"] and comparison["reproduced"]
+        assert client.get(f"/api/attempts/{fresh}").json()["comparison"] == comparison
+        assert client.get(base + "/samples.csv").status_code == 200
+        export_id = client.post(base + "/exports").json()["id"]
+        export = f"/api/exports/{export_id}"
+        assert arithmetic_execution.execute_export(export_id, sessions=db[1], root=tmp_path) == {"accepted": True}
+        download = client.get(export + "/download")
+        assert download.status_code == 200
+        files.append(download.content)
+        headers = {"Content-Type": "application/zip"}
+        assert client.post(export + "/verify", content=files[-1], headers=headers).json()["status"] == "matches_selected_export"
+    assert client.post(export + "/verify", content=files[0], headers=headers).json()["status"] == "different_attempt"
+    path = tmp_path / job["cases"][2]["attempt_id"] / "dump.vcd"
+    path.write_bytes(b"changed")
+    assert client.get(url + "/report").status_code == 409
+    assert client.post(url + "/decision", json=decision).status_code == 409
+
+
+def test_reproduction_gate(job, workspace, db, tmp_path, monkeypatch):
+    def different(parent, study):
+        raise ValueError("Shifted sample")
+
+    monkeypatch.setattr(arithmetic_evidence, "require_reproduction", different)
+    _run(db, tmp_path, job["cases"][0]["attempt_id"])
+    arithmetic_runtime.advance(db[1], root=tmp_path)
+    status = workspace[0].get(f"/api/repairs/{job['job_id']}").json()
+    assert status["reason"] == "original_not_reproduced"
+    assert all(case["attempt_id"] is None for case in status["cases"][1:])
+
+
+def test_cancel_job_fences_delivery(job, workspace, db, tmp_path):
+    url = f"/api/repairs/{job['job_id']}"
+    client = workspace[0]
+    assert client.post(url + "/cancel").json()["execution_status"] == "cancelled"
+    key = job["cases"][0]["attempt_id"]
+    assert not arithmetic_execution.execute_attempt(key, sessions=db[1], root=tmp_path, runner=None)["accepted"]
+    report = client.get(url + "/report").json()
+    assert report["report"]["execution_status"] == "cancelled"
+    body = {"decision": "accept", "report_hash": report["sha256"]}
+    assert client.post(url + "/decision", json=body).status_code == 409
+
+
+def test_revoke_without_grant_and_reopen_history(job, workspace, db, tmp_path, monkeypatch):
+    client, _, _, control = workspace
+    url = f"/api/repairs/{job['job_id']}"
+    launch = json.loads(control.read_bytes())
+    monkeypatch.delenv("VF_SESSION_SHA256")
+    monkeypatch.delenv("VF_ARITHMETIC_RELEASE")
+    monkeypatch.setattr(arithmetic_runtime, "make_engine", lambda: db[0])
+    arithmetic_runtime.revoke()
+    assert client.get(url).status_code == 401
+    raw = json.dumps({**launch, "generation": "history", "compute": False}).encode()
+    control.write_bytes(raw)
+    monkeypatch.setenv("VF_SESSION_SHA256", sha256(raw).hexdigest())
+    monkeypatch.setenv("VF_ARITHMETIC_RELEASE", "sha256:" + "c" * 64)
+    with TestClient(create_app(db[0], web_root=tmp_path, artifact_root=tmp_path), base_url=ORIGIN) as history:
+        history.headers.update({"Origin": ORIGIN, "Idempotency-Key": "history"})
+        paired = history.post("/api/runtime/pair", json={"code": launch["pairing_code"]}).json()
+        history.headers.update({"X-VF-Tab": paired["tab_proof"], "X-CSRF-Token": paired["csrf_token"]})
+        assert history.get(url).json()["execution_status"] == "interrupted"
+        assert history.get(url + "/report").json()["report"]["execution_status"] == "interrupted"
+        assert history.post(url + "/cancel").status_code == 403
+        assert history.post("/api/campaigns", json=workspace[1]).status_code == 403
+        assert history.get("/api/repairs/" + str(uuid4())).status_code == 404
+
+
+def test_fixed_dispatch_targets_and_heartbeat(workspace, monkeypatch, tmp_path):
+    queue = Mock()
+    worker = arithmetic_runtime.Dispatcher(queue)
+    key = str(uuid4())
+    with pytest.raises(RuntimeError):
+        worker.enqueue("unsafe")
+    with pytest.raises(RuntimeError):
+        worker.send("planner", key)
+    worker.enqueue(key)
+    queue.enqueue.assert_called_once_with("veriforge.core.arithmetic_runtime.deliver", "attempt", key,
+                                          job_timeout=145, result_ttl=0, failure_ttl=60)
+    assert arithmetic_runtime.deliver("attempt", key + "-extra") == {"accepted": False}

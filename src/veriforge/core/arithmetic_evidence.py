@@ -206,8 +206,11 @@ def _read_files(directory, result):
     files = {}
     report = result.model_dump_json(indent=2).encode()
     sizes = {ref.path: ref.size_bytes for ref in result.artifacts}
-    if (len(result.artifacts) != len(OUTPUT_FILES) - 1 or sizes.keys() != OUTPUT_FILES - {"result.json"}
-            or len({ref.artifact_id for ref in result.artifacts}) != len(sizes)
+    native = sorted(OUTPUT_FILES - {"binding.json", "result.json"})
+    expected = [(name, f"artifact-{i}") for i, name in enumerate(native)] + [("binding.json", "execution-binding")]
+    if ([(ref.path, ref.artifact_id) for ref in result.artifacts] != expected
+            or any(ref.media_type != ("application/json" if ref.path.endswith(".json") else "text/plain")
+                   for ref in result.artifacts)
             or sum(sizes.values()) != result.usage.artifact_bytes or len(report) + sum(sizes.values()) > MAX_BYTES):
         raise ValueError("Unexpected arithmetic inventory or size")
     sizes["result.json"] = len(report)
@@ -259,13 +262,6 @@ def _verified(directory, experiment, result, *, attempt_id, release=None, stimul
     env = strict_json(files["environment.json"])
     harness = profile.harness_identity()
     if (files["binding.json"] != binding(attempt_id, result, receipt["release"])
-            or result.artifacts[-1].path != "binding.json"
-            or result.artifacts[-1].artifact_id != "execution-binding"
-            or any(ref.path != path or ref.artifact_id != f"artifact-{i}"
-                   for i, (path, ref) in enumerate(zip(sorted(OUTPUT_FILES - {"binding.json", "result.json"}),
-                                                    result.artifacts[:-1], strict=True)))
-            or any(ref.media_type != ("application/json" if ref.path.endswith(".json") else "text/plain")
-                   for ref in result.artifacts)
             or files["environment.json"] != encoded(env) or env.keys() != {"platform", "tools", *harness}
             or not env["platform"].startswith("Linux-") or len(env["platform"]) > 256
             or any(not HASH.fullmatch(env[key]) for key in harness)

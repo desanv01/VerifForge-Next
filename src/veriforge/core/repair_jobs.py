@@ -224,10 +224,16 @@ def attempt_allowed(session, attempt_id, *, policy=None, control=None, at=None):
 
 def _finish(session, job, status, reason, at, extra=None):
     job.status, job.reason, job.updated_at = status, reason, at
+    job.report = _report_body(session, job, extra)
+    job.report_hash = service.digest(job.report)
+
+
+def _report_body(session, job, extra=None):
+    """Pure projection for publication and immutable report readback."""
     rows = _cases(session, job)
     best = next((row for row in rows if row.id == job.best_case_id), None)
-    job.report = {"schema_version": "repair.report.v1", "job_id": job.id, "kind": job.kind,
-        "execution_status": status, "reason": reason, "original_attempt_id": job.original_attempt_id,
+    body = {"schema_version": "repair.report.v1", "job_id": job.id, "kind": job.kind,
+        "execution_status": job.status, "reason": job.reason, "original_attempt_id": job.original_attempt_id,
         "original_result_hash": job.original_result_hash, "original_plan": job.original_plan,
         "original_result": job.original_result, "request_hash": job.request_hash,
         "policy_hash": job.policy_hash, "limits": job.policy, "max_attempts": job.max_attempts,
@@ -241,11 +247,9 @@ def _finish(session, job, status, reason, at, extra=None):
         "cleanup_status": job.cleanup_status, "physical_cleanup_verified": False,
         "operational_acceptance": False}
     if job.kind == "reduction":
-        job.report = {**job.report, "reduced_experiment": best.plan if best else job.original_plan,
+        body = {**body, "reduced_experiment": best.plan if best else job.original_plan,
             "reduced_result": best.result if best else job.original_result, "improved": best is not None}
-    if extra:
-        job.report = {**job.report, **extra}
-    job.report_hash = service.digest(job.report)
+    return {**body, **(extra or {})}
 
 
 def _stop(session, job, status, reason, at):
@@ -330,7 +334,7 @@ def _candidate_report(session, job, root):
     return FamilyCandidateReport(suite=suite, suite_sha256=job.suite_hash, validation=record).model_dump(mode="json")
 
 
-def advance(session, job_id, *, policy=None, control=None, root=None, at=None):
+def advance(session, job_id, *, policy=None, control=None, root=None, at=None, check_candidate=None):
     """One reconciliation transition under DB lock; commit before dispatching.
 
     Never requeues an existing attempt or reexecutes a tried plan. Main must wire
@@ -372,13 +376,25 @@ def advance(session, job_id, *, policy=None, control=None, root=None, at=None):
         job.active_case_id = None
         job.cleanup_status = "worker_finalized_external_cleanup_unverified"
         session.flush()  # release the one-active-child unique slot before successor
-        if case.role == "reproduce" and not same_failure(original_result, result):
+        if (case.role == "reproduce" and (check_candidate is None or job.kind != "candidate")
+                and not same_failure(original_result, result)):
             _complete(session, job, "original_not_reproduced", at, policy, control)
             return job
         if case.role == "reduction" and same_failure(original_result, result):
             case.accepted_progress = True
             job.best_case_id = case.id
     if job.kind == "candidate":
+        if check_candidate is not None:
+            # Trusted, profile-specific evidence checks run under the job lock.
+            # No successor or family report may escape a failed readback.
+            try:
+                reproduced = check_candidate(session, job, root)
+            except (ValueError, OSError, service.Conflict, service.NotFound):
+                _stop(session, job, "interrupted", "candidate_evidence_invalid", at)
+                return job
+            if reproduced is not True:
+                _stop(session, job, "incomplete", "original_not_reproduced", at)
+                return job
         pending = next((row for row in _cases(session, job) if row.status == "planned"), None)
         if pending is None:
             try:

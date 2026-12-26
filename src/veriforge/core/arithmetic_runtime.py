@@ -1,0 +1,203 @@
+"""Local ARITHMETIC worker and transactional outbox. No development or planner queues."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import threading
+import time
+from uuid import UUID
+
+from sqlalchemy import select
+
+from . import artifacts, repair_jobs, repair_runtime, service
+from .repair_models import RepairJob
+from .database import Campaign, EvidenceExport, make_engine, session_factory
+
+CONTROL = Path("/control/session.json")
+HEALTH = Path("/artifacts/.arithmetic-ready")
+QUEUE = "vf-live-arithmetic"
+TARGET = "veriforge.core.arithmetic_runtime.deliver"
+TIMEOUT = {"attempt": 145, "export": 60}
+_worker_deadline = None
+
+
+def current():
+    """The launcher's read-only file and independently injected digest must still agree."""
+    try:
+        raw = CONTROL.read_bytes()
+        session = json.loads(raw)
+        if (hashlib.sha256(raw).hexdigest() == os.environ["VF_SESSION_SHA256"]
+                and time.time() < session["expires_at"]
+                and (_worker_deadline is None or time.monotonic() < _worker_deadline)):
+            return session
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    raise RuntimeError("Session expired or withdrawn")
+
+
+def enabled():
+    try:
+        return current()["compute"] is True
+    except (RuntimeError, KeyError):
+        return False
+
+
+def readiness():
+    flags = dict(worker=False, queue=False, simulator=False, export=False)
+    try:
+        session = current()
+        if session["compute"] and HEALTH.is_file() and not HEALTH.is_symlink() and HEALTH.stat().st_size < 1024:
+            record = json.loads(HEALTH.read_bytes())
+            if (record["generation"] == session["generation"] and record["release"] == os.environ["VF_ARITHMETIC_RELEASE"]
+                    and 0 <= time.time() - record["timestamp"] < 8):
+                return {key: record[key] is True for key in flags}
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        pass
+    return flags
+
+
+def policy():
+    from .arithmetic_execution import binding
+    if not enabled():
+        return repair_jobs.RepairPolicy()
+    return repair_jobs.RepairPolicy(
+        enabled=True, runtime_configured=True, runtime_identity=service.digest(binding(current())),
+        max_cases=6, max_wall_seconds=1800, max_total_cycles=72,
+        max_reserved_artifact_bytes=60 * 1024 * 1024,
+    )
+
+
+def control():
+    return "RUNNING" if enabled() and all(readiness().values()) else "STOPPED"
+
+
+def binding(root=None):
+    return repair_runtime.RepairRuntime(policy, control, artifacts.storage_root(root))
+
+
+def advance(sessions, *, root=None):
+    """Each transition commits before any queue write. An unsent successor survives restart."""
+    from .arithmetic_repair import advance_one
+    with sessions() as db:
+        ids = list(db.scalars(select(RepairJob.id).where(
+            RepairJob.status == "active").order_by(RepairJob.updated_at, RepairJob.id).limit(100)))
+    for key in ids:
+        with sessions.begin() as db:
+            advance_one(db, key, binding(root))
+
+
+def valid_job(kind, ident):
+    try:
+        return type(kind) is str and kind in TIMEOUT and type(ident) is str and str(UUID(ident)) == ident
+    except ValueError:
+        return False
+
+
+def deliver(kind, ident):
+    from . import arithmetic_execution
+    from .arithmetic_transport import simulate
+    if not enabled() or not valid_job(kind, ident):
+        return {"accepted": False}
+    if kind == "attempt":
+        return arithmetic_execution.execute_attempt(ident, runner=simulate)
+    return arithmetic_execution.execute_export(ident)
+
+
+class Dispatcher:
+    def __init__(self, queue):
+        self.queue = queue
+
+    def send(self, kind, ident):
+        if not enabled() or not valid_job(kind, ident):
+            raise RuntimeError("Dispatch disabled")
+        if kind == "attempt" and control() != "RUNNING":
+            raise RuntimeError("Simulator not ready")
+        self.queue.enqueue(TARGET, kind, ident, job_timeout=TIMEOUT[kind], result_ttl=0, failure_ttl=60)
+
+    def enqueue(self, ident):
+        self.send("attempt", ident)
+
+    def enqueue_export(self, ident):
+        self.send("export", ident)
+
+
+def reconcile(dispatcher, worker, stop):
+    from .dispatch import dispatch_pending
+    from .arithmetic_transport import ping
+    sessions = session_factory(make_engine())
+    stage = HEALTH.with_suffix(".pending")
+    while not stop.is_set() and enabled():
+        try:
+            with sessions.begin() as db:
+                service.recover_stale(db, stale_seconds=45)
+                artifacts.recover_exports(db)
+            queue = dispatcher.queue
+            registered = bool(queue.connection.ping() and queue.connection.exists(worker.key))
+            try:
+                simulator = ping()
+            except (OSError, ValueError):
+                simulator = False
+            stage.write_text(json.dumps(dict(
+                timestamp=time.time(), generation=current()["generation"], release=os.environ["VF_ARITHMETIC_RELEASE"],
+                worker=registered, queue=registered, simulator=simulator, export=registered)))
+            stage.replace(HEALTH)
+            advance(sessions)
+            if registered:
+                dispatch_pending(sessions, dispatcher, control=control, repair_runtime=binding())
+                artifacts.dispatch_exports(sessions, dispatcher)
+        except Exception as exc:
+            print("ARITHMETIC dispatch held:", type(exc).__name__, flush=True)
+        stop.wait(1)
+
+
+def revoke():
+    """Controller only, with API and worker stopped. Never replay stale queue entries."""
+    sessions = session_factory(make_engine())
+    with sessions.begin() as db:
+        for key in db.scalars(select(RepairJob.id).where(RepairJob.status == "active")):
+            repair_jobs.advance(db, key)  # Default disabled policy interrupts pending children.
+        service.recover_stale(db, stale_seconds=0)
+        for ident in db.scalars(select(Campaign.id).where(Campaign.execution_status.in_(("queued", "running")))):
+            service.cancel(db, ident)
+        for ident in db.scalars(select(EvidenceExport.id).where(EvidenceExport.status.in_(("queued", "running")))):
+            artifacts.cancel_export(db, ident)
+
+
+def work():
+    global _worker_deadline
+    from redis import Redis
+    from rq import Queue, SimpleWorker
+    from rq.serializers import JSONSerializer
+
+    class ArithmeticWorker(SimpleWorker):
+        def execute_job(self, job, queue):
+            if (queue.name != QUEUE or job.func_name != TARGET or job.instance is not None
+                    or len(job.args) != 2 or not valid_job(*job.args) or job.kwargs
+                    or job.timeout != TIMEOUT[job.args[0]] or job._success_callback_name
+                    or job._failure_callback_name or job._stopped_callback_name):
+                raise RuntimeError("Unexpected ARITHMETIC job")
+            return super().execute_job(job, queue)
+
+    if not enabled():
+        raise RuntimeError("No execution grant")
+    _worker_deadline = time.monotonic() + min(28800, current()["expires_at"] - time.time())
+    connection = Redis(unix_socket_path="/broker/valkey", socket_connect_timeout=3)
+    queue = Queue(QUEUE, connection=connection, serializer=JSONSerializer)
+    worker = ArithmeticWorker([queue], connection=connection, serializer=JSONSerializer, worker_ttl=180)
+    stop = threading.Event()
+    thread = threading.Thread(target=reconcile, args=(Dispatcher(queue), worker, stop), daemon=True)
+    thread.start()
+    try:
+        worker.work(logging_level="WARNING")
+    finally:
+        stop.set()
+        thread.join(4)
+        HEALTH.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    # RQ resolves jobs by import name. Keep the monotonic grant in that module.
+    from veriforge.core import arithmetic_runtime
+    arithmetic_runtime.work()
