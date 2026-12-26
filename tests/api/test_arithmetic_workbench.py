@@ -272,3 +272,24 @@ def test_fixed_dispatch_targets_and_heartbeat(workspace, monkeypatch, tmp_path):
     queue.enqueue.assert_called_once_with("veriforge.core.arithmetic_runtime.deliver", "attempt", key,
                                           job_timeout=145, result_ttl=0, failure_ttl=60)
     assert arithmetic_runtime.deliver("attempt", key + "-extra") == {"accepted": False}
+
+
+def test_worker_reuses_bounded_pool_for_attempts_and_exports(workspace, monkeypatch):
+    engine = Mock()
+    monkeypatch.setattr(arithmetic_runtime, "create_engine", engine)
+    monkeypatch.setattr(arithmetic_runtime, "database_url", lambda: "postgresql://local")
+    attempt, export = Mock(), Mock()
+    monkeypatch.setattr(arithmetic_execution, "execute_attempt", attempt)
+    monkeypatch.setattr(arithmetic_execution, "execute_export", export)
+    arithmetic_runtime.worker_sessions.cache_clear()
+    try:
+        factory = arithmetic_runtime.worker_sessions()
+        for _ in range(16):
+            for kind, call in (("attempt", attempt), ("export", export)):
+                key = str(uuid4())
+                arithmetic_runtime.deliver(kind, key)
+                assert call.call_args.args == (key,)
+                assert call.call_args.kwargs["sessions"] is factory
+        engine.assert_called_once_with("postgresql://local", pool_pre_ping=True, pool_size=4, max_overflow=1)
+    finally:
+        arithmetic_runtime.worker_sessions.cache_clear()

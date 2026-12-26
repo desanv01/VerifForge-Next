@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 
 from veriforge.core import arithmetic_execution, arithmetic_runtime, artifacts, repair_jobs, service
-from veriforge.core.database import make_engine, session_factory
+from veriforge.core.database import session_factory
 
 from .arithmetic_routes import router
 from .execution_workbench import Access
@@ -22,7 +22,7 @@ class ArithmeticAccess(Access):
 
 
 def create_app(engine=None, *, web_root="/app/web", artifact_root=None):
-    engine = engine if engine is not None else make_engine()
+    engine = engine if engine is not None else arithmetic_runtime.application_engine()
     access = ArithmeticAccess(engine, web_root)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
     app.middleware("http")(access.dispatch)

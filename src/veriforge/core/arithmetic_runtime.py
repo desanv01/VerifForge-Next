@@ -1,6 +1,7 @@
 """Local ARITHMETIC worker and transactional outbox. No development or planner queues."""
 from __future__ import annotations
 
+from functools import cache
 import hashlib
 import json
 import os
@@ -10,11 +11,11 @@ import threading
 import time
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 
 from . import artifacts, repair_jobs, repair_runtime, service
 from .repair_models import RepairJob
-from .database import Campaign, EvidenceExport, make_engine, session_factory
+from .database import Campaign, EvidenceExport, database_url, make_engine, session_factory
 
 CONTROL = Path("/control/session.json")
 HEALTH = Path("/artifacts/.arithmetic-ready")
@@ -104,14 +105,30 @@ def valid_job(kind, ident):
         return False
 
 
+def application_engine():
+    # This workspace has 13 ordinary PostgreSQL slots. API and worker each
+    # use one process with at most five connections, including overflow.
+    url = database_url()
+    if url.startswith("sqlite"):
+        return make_engine(url)
+    return create_engine(url, pool_pre_ping=True, pool_size=4, max_overflow=1)
+
+
+@cache
+def worker_sessions():
+    # SimpleWorker runs deliveries in-process. Share only the factory and
+    # engine with the outbox, never a transaction or a Session.
+    return session_factory(application_engine())
+
+
 def deliver(kind, ident):
     from . import arithmetic_execution
     from .arithmetic_transport import simulate
     if not enabled() or not valid_job(kind, ident):
         return {"accepted": False}
     if kind == "attempt":
-        return arithmetic_execution.execute_attempt(ident, runner=simulate)
-    return arithmetic_execution.execute_export(ident)
+        return arithmetic_execution.execute_attempt(ident, runner=simulate, sessions=worker_sessions())
+    return arithmetic_execution.execute_export(ident, sessions=worker_sessions())
 
 
 class Dispatcher:
@@ -173,7 +190,7 @@ def monitor(worker, stop):
 
 def reconcile(dispatcher, stop):
     from .dispatch import dispatch_pending
-    sessions = session_factory(make_engine())
+    sessions = worker_sessions()
     while not stop.is_set() and enabled():
         try:
             with sessions.begin() as db:
@@ -222,6 +239,7 @@ def work():
     connection = Redis(unix_socket_path="/broker/valkey", socket_connect_timeout=3)
     queue = Queue(QUEUE, connection=connection, serializer=JSONSerializer)
     worker = ArithmeticWorker([queue], connection=connection, serializer=JSONSerializer, worker_ttl=180)
+    worker_sessions()  # Initialize once before either consumer can run.
     stop = threading.Event()
     health = threading.Thread(target=monitor, args=(worker, stop), daemon=True)
     health.start()

@@ -54,7 +54,8 @@ function Rows({job}:{job:Job}) {
           {['design_mismatch','pass_within_scope'].includes(row.verdict ?? '') ? label(row.verdict!) : 'No verdict'}</strong>
         {row.result?.failure && <p>Edge {row.result.failure.cycle} · {row.result.failure.expected} ≠ {row.result.failure.observed}</p>}
         {row.verdict && !row.result && <p>{['design_mismatch','pass_within_scope'].includes(row.verdict)
-          ? 'Verifying evidence…':label(row.verdict)}</p>}</div>
+          ? (job.state === 'active' && row.state === 'queued' ? 'Verifying evidence…':'Evidence not accepted')
+          :label(row.verdict)}</p>}</div>
       <div>{row.result ? <button onClick={() => open(casePage(job,i,'Evidence'))}>Evidence</button> :
         <span>{row.state === 'queued' ? 'Awaiting check':label(row.state)}</span>}</div>
     </div>)}
