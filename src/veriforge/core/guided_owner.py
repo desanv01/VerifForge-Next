@@ -165,11 +165,12 @@ def main():
             signal.alarm(390)
         while True:
             if channel:
-                raw = sys.stdin.buffer.readline(400002)
+                raw = sys.stdin.buffer.readline(400035)
                 if not raw:
                     return
                 _check(raw.endswith(b"\n"))
-                raw = raw[:-1]
+                nonce, _, raw = raw[:-1].partition(b" ")
+                _check(len(nonce) == 32 and all(c in b"0123456789abcdef" for c in nonce))
             else:
                 raw = sys.stdin.buffer.read(400001)
             _check(len(raw) <= 400000)
@@ -178,7 +179,8 @@ def main():
             with sessions.begin() as session:
                 result = process(session, request)
                 _check(fifo_runtime.enabled())
-            print(json.dumps(result, allow_nan=False, separators=(",", ":")), flush=True)
+            prefix = nonce.decode("ascii") + " " if channel else ""
+            print(prefix + json.dumps(result, allow_nan=False, separators=(",", ":")), flush=True)
             if not channel or result.get("ok") is not True:
                 return
     except Exception:

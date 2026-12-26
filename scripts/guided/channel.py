@@ -1,4 +1,5 @@
 """One private local session per foreground approval. No provider secrets."""
+import secrets
 import shutil
 import subprocess
 import threading
@@ -33,23 +34,25 @@ class OwnerChannel:
         # An incomplete transfer may have committed. Never re-use the stream
         # after a timeout, interruption, broken pipe or malformed frame.
         self.broken = True
+        prefix = secrets.token_hex(16).encode() + b" "
         reply = []
 
         def transfer():
             try:
-                self.child.stdin.write(wire + b"\n")
+                self.child.stdin.write(prefix + wire + b"\n")
                 self.child.stdin.flush()
-                reply.append(self.child.stdout.readline(32769))
+                reply.append(self.child.stdout.readline(32769 + len(prefix)))
             except (OSError, ValueError):
                 pass
 
         thread = threading.Thread(target=transfer, daemon=True)
         thread.start()
         thread.join(timeout)
-        require(not thread.is_alive() and reply and len(reply[0]) <= 32768
+        require(not thread.is_alive() and reply and len(reply[0]) <= 32768 + len(prefix)
+                and reply[0].startswith(prefix)
                 and reply[0].endswith(b"\n"), _FAILURE)
         self.broken = False
-        return reply[0][:-1]
+        return reply[0][len(prefix):-1]
 
     def __exit__(self, *_):
         child = self.child

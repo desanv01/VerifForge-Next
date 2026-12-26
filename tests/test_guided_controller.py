@@ -166,3 +166,30 @@ def test_failed_channel_is_never_reused(code):
             with pytest.raises(Hold):
                 pipe.exchange(b"pending", timeout=5)
         assert pipe.child.poll() is not None
+
+
+def test_duplicate_active_cannot_authorize_a_second_handoff():
+    from guided import channel
+    import subprocess
+    launch = subprocess.Popen
+    code = "import sys; frame=sys.stdin.buffer.readline(); sys.stdout.buffer.write(frame*2)"
+    with patch.object(channel.shutil, "which", return_value="docker.exe"), patch.object(
+        channel.subprocess, "Popen", lambda cmd, **kw: launch([sys.executable, "-I", "-u", "-c", code], **kw)
+    ):
+        with channel.OwnerChannel("test") as pipe:
+            wire = b'{"ok":true,"active":true}'
+            assert bridge._reply("active", pipe.exchange(wire, timeout=5))["active"]
+            with pytest.raises(Hold):
+                pipe.exchange(wire, timeout=5)
+
+
+def test_malformed_acknowledgements_cannot_release_or_discard_a_receipt(tmp_path):
+    for raw in (b'{"ok":true,"state":"invoked"}', b'{"ok":true,"active":1}',
+                b'{"ok":true,"active":false,"active":true}'):
+        with pytest.raises(Hold):
+            bridge._reply("active", raw)
+    staged = tmp_path / "unsettled.json"
+    bridge._create(staged, {"record": grant(2)})
+    with pytest.raises(Hold):
+        bridge._finish(staged, tmp_path, grant(2), "live", {"ok": True})
+    assert staged.exists()

@@ -154,12 +154,14 @@ async def check_owner_channel(context, call):
     child = await asyncio.create_subprocess_exec(*OWNER, "--channel", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         async with asyncio.timeout(20):
-            for _ in range(2):
+            for number in range(2):
+                prefix = f"{number:032x} ".encode()
                 assert child.returncode is None
-                child.stdin.write(frame)
+                child.stdin.write(prefix + frame)
                 await child.stdin.drain()
                 line = await child.stdout.readline()
-                assert line.endswith(b"\n") and json.loads(line) == {"ok": True, "call": call}
+                assert line.startswith(prefix) and line.endswith(b"\n")
+                assert json.loads(line[len(prefix):]) == {"ok": True, "call": call}
             child.stdin.close()
             extra = await child.stdout.read(1)
             assert not extra

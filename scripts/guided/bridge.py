@@ -71,6 +71,27 @@ def _create(path, record):
         os.fsync(stream.fileno())
 
 
+_FINAL = {"accepted", "stop", "repeated", "unknown", "rejected"}
+
+
+def _reply(action, raw):
+    def unique(items):
+        data = dict(items)
+        require(len(data) == len(items), "Duplicate private reply fields.")
+        return data
+
+    response = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(response, dict) and response.get("ok") is True,
+            "Grant held or expired. Refresh the investigation.")
+    fields = {"pending": {"call"}, "claim": {"call", "token", "state"}, "active": {"active"}}
+    states = {"claim": {"claimed"}, "invoke": {"invoked"}, "abort": {"unknown", "cancelled"},
+              "complete": _FINAL, "recover": _FINAL}
+    require(set(response) == {"ok"} | fields.get(action, {"state"})
+            and (action not in states or response["state"] in states[action])
+            and (action != "active" or type(response["active"]) is bool), "Unexpected grant response.")
+    return response
+
+
 def process(ws, machine=False):
     mode = ws.state.get("mode")
     require(ws.profile == GUIDED and mode in ("rehearsal", "live") and ws.state.get("compute")
@@ -94,9 +115,7 @@ def process(ws, machine=False):
         require(len(wire) <= 384 * 1024, "Owner receipt exceeds the transfer bound.")
         raw = channel.exchange(wire, timeout=12 if action == "active" else 60)
         require(len(raw) < 32768, "Invalid grant response.")
-        response = json.loads(raw)
-        require(response.get("ok") is True, "Grant held or expired. Refresh the investigation.")
-        return response
+        return _reply(action, raw)
 
     with exclusive(GUIDED.storage / "Locks" / "foreground", wait=0), OwnerChannel(api["Id"]) as channel:
         # Spool only a bounded, filtered response and the *spent* owner token.
@@ -179,6 +198,7 @@ def process(ws, machine=False):
 
 
 def _finish(pending, ledger, record, mode, result, *, recovered=False):
+    require(result.get("state") in _FINAL, "Invalid receipt acknowledgement.")
     if mode == "live" and record["round"] == 1 and result["state"] == "accepted":
         require(read(ledger / "1.json") == record, "Check the original request reservation.")
         marker = ledger / "accepted.json"
