@@ -1,5 +1,9 @@
 # VerifForge Next upgrade roadmap
 
+## Guided FIFO studies
+
+[Group 08](https://github.com/desanv01/VerifForge-Next/pull/96) adds [Guided FIFO studies](GUIDED_FIFO.md). One approved first proposal can produce a real checked run, one separately approved follow-up and one exact tool replay. The follow-up stays unexecuted. [Issue #4](https://github.com/desanv01/VerifForge-Next/issues/4) tracks installed and provider qualification separately from scripted CI.
+
 ## AXI-Lite studies
 
 [Group 07](https://github.com/desanv01/VerifForge-Next/pull/95) adds a [paired four-register workspace](AXI_LITE_STUDIES.md) for a byte-strobe investigation, seven durable checks, channel timing, evidence and exact replay. The scope covers the reviewed 32-bit device with one outstanding read and write. Track installed acceptance and recovery in [issue #11](https://github.com/desanv01/VerifForge-Next/issues/11).

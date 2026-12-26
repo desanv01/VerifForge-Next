@@ -302,3 +302,54 @@ def test_private_child_bootstrap_verifies_source_before_any_pipe_input(owner):
         result = subprocess.run(bootstrap + [ctx.canonical(owner["_pins"]), "0"], input=b"",
                                 capture_output=True, timeout=15)
         assert result.returncode == 124 and not result.stdout and not result.stderr
+
+
+def test_control_failure_after_receipt_retains_exact_bytes(owner, monkeypatch):
+    """A late failed grant poll cannot erase the response already in custody."""
+    output = []
+    transcript = []
+    captured = flash.capture(PIN, b'{"error":"limited"}', 429, complete=True, mode="live")
+
+    class Input(io.BytesIO):
+        def write(self, value):
+            transcript.append(value)
+            return super().write(value)
+
+    class Transfer:
+        ident = None
+
+        def __init__(self, target, args):
+            self.ready = args[2]
+            self.results = args[3]
+
+        def start(self):
+            self.ready.set()
+
+        def is_alive(self):
+            return not output
+
+        def join(self, seconds):
+            pass
+
+    def cancelled():
+        if not transcript:
+            return False
+        output.append(True)
+        transfer[0].results.append(ctx.canonical(captured).encode())
+        raise OSError("lost owner acknowledgement")
+
+    transfer = []
+
+    def create(**args):
+        transfer.append(Transfer(**args))
+        return transfer[-1]
+
+    process = SimpleNamespace(stdin=Input(), stdout=io.BytesIO(), poll=lambda: 0, wait=lambda timeout: 0)
+    monkeypatch.setenv("SystemRoot", "test")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kw: process)
+    monkeypatch.setitem(owner, "threading", SimpleNamespace(Event=threading.Event, Thread=create))
+    monkeypatch.setitem(owner, "_job", lambda _: lambda: None)
+    monkeypatch.setitem(owner, "_prompt", lambda: DUMMY)
+    assert owner["send"](BODY, PIN, 1, lambda: True, "live", cancelled=cancelled) == captured
+    assert len(transcript) == 1

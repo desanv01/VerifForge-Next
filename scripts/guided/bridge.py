@@ -15,6 +15,7 @@ from daily.support import Hold, cli, digest, exclusive, local_path, read, requir
 from execution.profile import GUIDED
 
 SOURCES = ("scripts/guided/owner.py", "scripts/guided/__init__.py", "scripts/guided/bridge.py",
+           "scripts/guided/privacy.py",
            "src/veriforge/planner/flash.py", "src/veriforge/planner/guided_context.py",
            "src/veriforge/planner/usage.py")
 ROOT = Path(__file__).resolve().parents[2]

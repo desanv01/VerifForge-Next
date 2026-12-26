@@ -268,7 +268,15 @@ def _live(body, sha256, key, cancelled):
                 continue
             # A fresh authoritative check after TLS gates the only credential
             # handoff. No truthy/falsy coercion and no stale pre-connect check.
-            if cancelled() is not False:
+            try:
+                revoked = cancelled() is not False
+            except (Exception, KeyboardInterrupt):
+                # A failed control poll may race with a completed provider
+                # response. Never release a key on a missing authorization.
+                if released and output:
+                    break
+                raise
+            if revoked:
                 if released and output:
                     # Preserve an already collected late receipt. Only the
                     # durable owner can settle it under the current fence.

@@ -89,3 +89,42 @@ def test_no_direct_credential_or_opaque_parameters_in_owner_bridge():
     from inspect import signature
     assert list(signature(bridge.process).parameters) == ["ws", "machine"]
     assert set(bridge.sender_pins(SCRIPTS.parent)) == set(bridge.SOURCES)
+
+def test_receipt_recovery_is_bound_to_the_existing_reservation(tmp_path):
+    record = grant(1)
+    staged = tmp_path / "unsettled.json"
+    bridge._create(staged, {"record": record})
+    outcome = dict(state="accepted")
+    with pytest.raises(Hold):
+        bridge._finish(staged, tmp_path, record, "live", outcome, recovered=True)
+    assert staged.exists() and not (tmp_path / "accepted.json").exists()
+    bridge._reserve(tmp_path, record)
+    bridge._create(tmp_path / "accepted.json", record)  # Interrupted just before unlink
+    result = bridge._finish(staged, tmp_path, record, "live", outcome, recovered=True)
+    assert result["receipt_recovered"] and result["state"] == "accepted"
+    assert not staged.exists()
+    bridge._reserve(tmp_path, grant(2))
+
+
+def test_unknown_receipt_never_allows_the_followup(tmp_path):
+    staged = tmp_path / "unsettled.json"
+    record = grant(1)
+    bridge._reserve(tmp_path, record)
+    bridge._create(staged, {"record": record})
+    bridge._finish(staged, tmp_path, record, "live", {"state": "unknown"})
+    assert not staged.exists() and not (tmp_path / "accepted.json").exists()
+    with pytest.raises(Hold):
+        bridge._reserve(tmp_path, grant(2))
+
+
+def test_privilege_drift_invalidates_the_controller_check():
+    import json
+    from guided import privacy
+    roles = privacy.reviewed((GUIDED.policy / "roles.sql").read_text(encoding="utf-8"))
+    assert ("vf_api", "SELECT", "guided_calls", "receipt", False) not in roles
+    assert ("vf_guided", "SELECT", "guided_calls", "", False) in roles
+    ws = SimpleNamespace(policy=GUIDED.policy, sql=lambda _: json.dumps({"sealed": True, "grants": list(roles)}))
+    privacy.verify_roles(ws)
+    roles.add(("vf_api", "SELECT", "guided_calls", "receipt", False))
+    with pytest.raises(Hold):
+        privacy.verify_roles(ws)

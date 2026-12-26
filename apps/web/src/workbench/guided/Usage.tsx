@@ -23,7 +23,7 @@ export function providerState(data:Library,readOnly:boolean) {
 export function metered(u:Usage|null):u is Usage {
   return !!u?.known && [u.prompt_tokens,u.completion_tokens,u.total_tokens,u.prompt_cache_hit_tokens,
     u.prompt_cache_miss_tokens].every(n => n != null && Number.isSafeInteger(n) && n >= 0) &&
-    u.prompt_tokens !== 0 && u.prompt_tokens === u.prompt_cache_hit_tokens! + u.prompt_cache_miss_tokens! &&
+    u.prompt_tokens !== 0 && u.completion_tokens !== 0 && u.prompt_tokens === u.prompt_cache_hit_tokens! + u.prompt_cache_miss_tokens! &&
     u.total_tokens === u.prompt_tokens! + u.completion_tokens!
 }
 const usd = (value:string|null) => value == null ? 'Unknown' : '$'+value
