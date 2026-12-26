@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ComponentType } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Icon, Mark } from '../icons'
 import { Overlay, Splitter, useMedia } from '../Controls'
@@ -13,7 +13,7 @@ import { Editor } from './Editor'
 import { Investigation } from './Investigation'
 import './execution.css'
 
-type Session = { api: Client; scope: Scope; client: QueryClient }
+export type Session = { api: Client; scope: Scope; client: QueryClient }
 const recovery: Record<string,string> = {
   expired:'Access expired. Reopen FIFO studies from the Windows launcher.',
   withdrawn:'Access withdrawn. Check the workspace in the launcher.',
@@ -22,15 +22,21 @@ const recovery: Record<string,string> = {
 }
 
 export function FifoWorkbench() {
+  return <PairedWorkbench Profile={Desk} title="FIFO studies"/>
+}
+
+export function PairedWorkbench({ Profile,title }: { Profile:ComponentType<Session>; title:string }) {
   const [session,set] = useState<Session>()
   const [pair,offer] = useState<Scope>()
   const [error,report] = useState('')
   const ref = useRef<AbortController | null>(null)
+  const verified = useRef<number>(0)
+  const arithmetic = title === 'Arithmetic studies'
   function reset(message = '') {
     ref.current?.abort()
     set(undefined)
     offer(undefined)
-    report(message)
+    report(message.replace('FIFO studies',title))
   }
   async function open(code?: string) {
     reset()
@@ -45,7 +51,9 @@ export function FifoWorkbench() {
       if (scope.state !== 'ready') return reset(recovery[scope.state] ?? recovery.unavailable)
       const client = new QueryClient({ defaultOptions:{queries:{ retry:false, refetchOnWindowFocus:false, gcTime:0 }} })
       signal.addEventListener('abort',() => client.clear(),{ once:true })
-      const api = new Client(scope,signal,unpair)
+      verified.current = scope.checked_at
+      const disconnect = () => { if (!signal.aborted) reset(recovery.unavailable) }
+      const api = new Client(scope,signal,unpair,arithmetic ? disconnect : undefined)
       set({ api,scope,client })
       let checking = false
       async function check() {
@@ -56,6 +64,7 @@ export function FifoWorkbench() {
           if (signal.aborted) return
           if (next.state !== 'ready') return reset(recovery[next.state] ?? 'Pairing changed. Reconnect to review this workspace.')
           if (next.csrf_token !== scope.csrf_token || next.expires_at !== scope.expires_at) return unpair()
+          verified.current = next.checked_at
           set({ scope:next,client,api })
         } catch { if (!signal.aborted) reset(recovery.unavailable) }
         finally { checking = false }
@@ -63,7 +72,7 @@ export function FifoWorkbench() {
       const expiry = window.setTimeout(() => reset(recovery.expired),scope.expires_at*1000-Date.now())
       const poll = window.setInterval(check,8000)
       window.addEventListener('focus',check,{signal})
-      window.addEventListener('offline',check,{signal})
+      window.addEventListener('offline',arithmetic ? disconnect : check,{signal})
       signal.addEventListener('abort',() => { clearTimeout(expiry); clearInterval(poll) },{once:true})
     } catch (e) {
       if (signal.aborted) return
@@ -91,11 +100,11 @@ export function FifoWorkbench() {
       window.removeEventListener('pageshow',restore)
     }
   },[])
-  if (session) return <QueryClientProvider client={session.client}><Desk {...session} /></QueryClientProvider>
+  if (session) return <QueryClientProvider client={session.client}><Profile {...session} /></QueryClientProvider>
   return <div className="vf-workbench vf-entry">
     <div className="vf-brand"><Mark/>VerifForge</div>
     <main><section className="reader-pair">
-      <span className="eyebrow">FIFO studies · Local workspace</span>
+      <span className="eyebrow">{title} · Local workspace</span>
       {pair ? <><h1>Pair this browser</h1>
         <p>Confirm <strong>{pair.display_name}</strong> in the Windows launcher and enter its eight-digit code.</p>
         <form autoComplete="off" onSubmit={e => {
@@ -113,6 +122,7 @@ export function FifoWorkbench() {
           {error && <p role="alert" className="error">{error}</p>}
         </form><p className="muted">Five incorrect attempts lock pairing.</p></> :
         error ? <><h1>Reconnect required</h1><p role="alert">{error}</p>
+          {arithmetic && !!verified.current && <p>Last verified {new Date(verified.current * 1000).toLocaleString()}. A disconnected tab does not cancel work. Check History after pairing.</p>}
           <button className="primary" onClick={() => void open()}>Reconnect</button></> :
           <p role="status">Checking workspace access…</p>}
     </section></main>
