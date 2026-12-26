@@ -16,8 +16,8 @@ from . import artifacts, arithmetic_evidence as evidence, arithmetic_runtime, se
 from .database import (
     Attempt, ReplayLink, RunEvent, make_engine, session_factory,
 )
-from . import arithmetic_profile as profile, repair_runtime
-from .repair_models import RepairCase
+from . import arithmetic_profile as profile, repair_jobs, repair_runtime
+from .repair_models import RepairCase, RepairJob
 from .planner_experiments import resolve_attempt_experiment
 from .worker import LeaseCancellation, installed_identity
 
@@ -107,6 +107,21 @@ def published(session, key, *, root=None, release=None):
     if not receipt or row.verdict not in DESIGN:
         raise service.Conflict("No checked ARITHMETIC evidence for this attempt")
     study = evidence.snapshot(session, key, root=root, release=release)
+    admission = event(session, parent, "arithmetic.admitted")
+    source = study.lineage["parent_attempt_id"]
+    comparison = receipt.get("comparison")
+    if (not admission or admission["attempt_id"] != key or receipt["inputs"] != admission["inputs"]
+            or admission["release_id"] != receipt["release_id"]
+            or admission["experiment_record_id"] != receipt["experiment_record_id"]
+            or bool(source) != bool(admission["parent"]) or bool(source) != bool(comparison)):
+        raise service.Conflict("Publication differs from its admission.")
+    if source:
+        _, original = attempt(session, source)
+        saved = event(session, original, "arithmetic.published")
+        if (not saved or admission["parent"] != {
+                "source_attempt_id": source, "publication_sha256": service.digest(saved)}
+                or comparison.get("first_id") != source or comparison.get("second_id") != key):
+            raise service.Conflict("Replay differs from its admitted parent.")
     if (receipt["attempt_id"] != key or receipt["runner_attempt_id"] != study.result.attempt_id
             or receipt["result_sha256"] != service.digest(row.result)
             or receipt["verified_sha256"] != service.digest(study.facts)
@@ -326,6 +341,13 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
                     "inputs": admission["inputs"], "comparison": comparison,
                 })
             session.flush()
+            if authority is True:
+                # The attempt is terminal inside this transaction. Its job
+                # lock is still held. Recheck the deadline after all I/O.
+                case = session.get(RepairCase, admission["case_id"])
+                job = session.get(RepairJob, case.job_id)
+                if not repair_jobs._fresh(job, runtime.policy(), runtime.running, repair_jobs._at()):
+                    raise ValueError("Repair expired during publication")
             if not live() or runtime.running() != "RUNNING":
                 raise ValueError("Publication revoked")
         return {"accepted": True}

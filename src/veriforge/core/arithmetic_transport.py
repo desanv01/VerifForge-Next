@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import os
 from pathlib import Path
 import re
@@ -152,14 +153,35 @@ def simulate(experiment, output, *, cancel_event, attempt_id, stimulus_bytes=Non
         import ctypes
         rename = ctypes.CDLL(None, use_errno=True).renameat2
         rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-        # AT_FDCWD, RENAME_NOREPLACE. Fail closed on unsupported filesystems.
+        # AT_FDCWD, RENAME_NOREPLACE. Docker Desktop Windows shares may
+        # reject the flag. Never substitute an overwriting rename.
         if rename(-100, os.fsencode(directory), -100, os.fsencode(final), 1):
             error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error))
+            if error not in {errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP}:
+                raise OSError(error, os.strerror(error))
+            _reserve_and_copy(directory, final, files, cancel_event)
         _sync(final.parent)
     else:
         directory.rename(final)
     return result
+
+
+def _reserve_and_copy(staged, final, files, cancel):
+    """An exclusive directory claim precedes writes. The verified DB
+    publication is the visibility boundary, even after interrupted copies.
+    """
+    final.mkdir(mode=0o755)
+    for name, data in files.items():
+        if cancel.is_set():
+            raise InterruptedError("Run revoked")
+        with (final / name).open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    _sync(final)
+    for name in files:
+        (staged / name).unlink()
+    staged.rmdir()
 
 
 def _sync(directory):

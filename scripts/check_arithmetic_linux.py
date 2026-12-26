@@ -8,6 +8,12 @@ from veriforge.arithmetic.runner import directed_experiment, run_experiment
 from veriforge.contracts import AttemptResult
 
 
+SIGNATURES = {
+    "multiplier_data_bug": ("arithmetic.product", "f76b6e4e6e04da30ade43b83f613130e86924a126b96ea513d6a67bab0710af1"),
+    "multiplier_latency_bug": ("arithmetic.valid", "298b01b9da5d68d0376ccf9c4e5e92db313ec7a5504864a2befa1544b2134933"),
+}
+
+
 def main():
     for fixture, expected in (
         ("multiplier_correct", None),
@@ -33,6 +39,7 @@ def main():
             sig = result.failure_signature
             signature = None if not sig else (sig.requirement_id, sig.first_cycle, sig.expected, sig.observed)
             if (stimulus != oracle.expand(plan) or actual != expected or signature != expected
+                    or (sig and (sig.failure_class, sig.signature_hash) != SIGNATURES[fixture])
                     or not (folder / "dump.vcd").stat().st_size):
                 raise SystemExit("Arithmetic witness, signature or waveform disagrees")
 

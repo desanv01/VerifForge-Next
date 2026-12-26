@@ -84,6 +84,9 @@ def _bind_active(session, job, binding):
     case = session.get(RepairCase, job.active_case_id)
     row = execution.campaign(session, case.campaign_id)
     if execution.event(session, row, "arithmetic.admitted"):
+        if (row.execution_status == "queued" and
+                jobs._at() + timedelta(seconds=binding.queued_headroom) >= jobs._utc(job.deadline_at)):
+            raise jobs.RepairDisabled("Insufficient time to claim this child.")
         return
     if (job.policy_hash != canonical_hash(binding.policy()) or binding.running() != "RUNNING"
             or now() + timedelta(seconds=runtime.TIMEOUT["attempt"]) >= jobs._utc(job.deadline_at)):
@@ -207,5 +210,8 @@ def decide(session, key, request_key, body, root):
             if row.payload != payload:
                 raise service.Conflict("The review key already belongs to another decision.")
             return
+    if runtime.control() != "RUNNING":
+        raise service.Conflict("Reopen with a ready simulator before recording a decision.")
+    _parent(session, job.original_attempt_id, root, release=execution.release_id())
     service.emit(session, parent, DECISION, payload)
     session.flush()

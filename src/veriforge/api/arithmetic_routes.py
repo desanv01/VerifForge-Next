@@ -42,6 +42,9 @@ def _detail(session, row, root, access):
     case = live.reserved(session, row)
     job = repair.owned(session, case.job_id) if case else None
     saved = live.event(session, row, "arithmetic.admitted") or live.event(session, row, "arithmetic.draft")
+    harness = ("driver_hash", "runner_hash", "job_hash")
+    if saved:
+        preview.update({key: saved["inputs"][key] for key in harness})
     if (not saved and not case or saved and saved["inputs"]["identity"] != view["identity"]
             or len(view["attempts"]) > 1):
         raise service.Conflict("No matching arithmetic study receipt.")
@@ -56,6 +59,7 @@ def _detail(session, row, root, access):
             unavailable = True
             reason = "The saved verdict remains in history. Evidence is missing or changed."
         else:
+            preview.update({key: study.facts["environment"][key] for key in harness})
             observed = study.outcome["trace"]["observed"]
             comparison = receipt["comparison"]
             if study.compatible(access.release):
@@ -336,7 +340,20 @@ def router(sessions, access, root):
             job = live.export(session, export_id)
             if job.status != "completed":
                 raise service.Conflict("Select a completed export.")
-            return evidence.verify_zip(request.state.payload, selected=job)
+            result = evidence.verify_zip(request.state.payload, selected=job)
+            if result["status"] == "matches_selected_export":
+                _, row = live.attempt(session, job.attempt_id)
+                admission = session.scalars(select(RunEvent.payload).where(
+                    RunEvent.campaign_id == row.id, RunEvent.kind == "arithmetic.export.requested",
+                    RunEvent.payload["export_id"].as_string() == job.id)).one_or_none()
+                ids = result["manifest"]["lineage"]
+                if (not admission or admission["attempt_id"] != job.attempt_id
+                        or admission["workspace_id"] != ids["workspace_id"]
+                        or admission["publication_sha256"] != service.digest(
+                            live.event(session, row, "arithmetic.published"))):
+                    raise service.Conflict("The saved export origin changed.")
+                result["origin_workspace_id"] = admission["workspace_id"]
+            return result
 
     binding = arithmetic_runtime.binding(root)
 

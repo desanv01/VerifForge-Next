@@ -146,7 +146,7 @@ def job(workspace, db, tmp_path):
     return result
 
 
-def test_synthetic_six_checks_decision_replay_exports(job, workspace, db, tmp_path):
+def test_synthetic_six_checks_decision_replay_exports(job, workspace, db, tmp_path, monkeypatch):
     client = workspace[0]
     url = f"/api/repairs/{job['job_id']}"
     for n in range(6):
@@ -167,6 +167,19 @@ def test_synthetic_six_checks_decision_replay_exports(job, workspace, db, tmp_pa
     assert not wire["report"]["physical_cleanup_verified"] and not wire["report"]["operational_acceptance"]
     assert json.loads(wire["canonical_json"]) == wire["report"]
     decision = {"report_hash": digest, "decision": "accept"}
+    with monkeypatch.context() as drift:
+        drift.setenv("VF_ARITHMETIC_RELEASE", "sha256:" + "d" * 64)
+        # A fresh session on the new image may read but cannot decide an old study.
+        with TestClient(create_app(db[0], web_root=tmp_path, artifact_root=tmp_path), base_url=ORIGIN) as other:
+            other.headers.update({"Origin": ORIGIN, "Idempotency-Key": "drift"})
+            pair = other.post("/api/runtime/pair", json={"code": "12345678"}).json()
+            other.headers.update({"X-VF-Tab": pair["tab_proof"], "X-CSRF-Token": pair["csrf_token"]})
+            assert other.get(url + "/report").status_code == 200
+            assert other.post(url + "/decision", json=decision).status_code == 409
+    with monkeypatch.context() as outage:
+        outage.setitem(workspace[2], "simulator", False)
+        assert client.post(url + "/decision", json=decision).status_code == 409
+    assert client.get(url).json()["decisions"] == []
     assert client.post(url + "/decision", json={**decision, "report_hash": "wrong"}).status_code == 409
     for _ in range(2):
         assert len(client.post(url + "/decision", json=decision).json()["decisions"]) == 1

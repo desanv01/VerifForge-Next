@@ -188,7 +188,7 @@ function Verify({ c,job,desk,arithmetic }: { c:ArchiveRecord;job:ExportJob;desk:
     try {
       const hash = await sha256(await file.arrayBuffer())
       request.signal.throwIfAborted()
-      const result = await api.read<Verification>('/exports/' + job.id + '/verify',
+      const result = await api.read<Verification & {origin_workspace_id?:string}>('/exports/' + job.id + '/verify',
         {body:file.slice(0,file.size,'application/zip'),signal:request.signal})
       requireMatch(result.sha256 === hash && result.size_bytes === file.size && Object.hasOwn(messages,result.status))
       if (result.status === 'matches_selected_export') {
@@ -199,7 +199,8 @@ function Verify({ c,job,desk,arithmetic }: { c:ArchiveRecord;job:ExportJob;desk:
           ids.experiment_record_id === c.attempts[0].experiment_record_id && names.length === members.length-1 &&
           members.slice(1).every(path => names.includes(path)) && file.size === job.size_bytes && hash === job.sha256)
         if (arithmetic) requireMatch(result.manifest?.schema_version === 'arithmetic-studies.v1' &&
-          ids.workspace_id === desk.scope.workspace_id && ids.job_id === c.job_id && ids.ordinal === c.ordinal)
+          !!result.origin_workspace_id && ids.workspace_id === result.origin_workspace_id &&
+          ids.job_id === c.job_id && ids.ordinal === c.ordinal)
       }
       set({result})
     } catch { if (!request.signal.aborted) set({message:'Verification failed. Check local access and the selected file.'}) }
@@ -217,6 +218,7 @@ function Verify({ c,job,desk,arithmetic }: { c:ArchiveRecord;job:ExportJob;desk:
     {state.message && <p role="alert">{state.message}</p>}
     {result && <><strong role="status" className={result.status === 'matches_selected_export' ? 'iv-ok':'iv-warn'}>{messages[result.status]}</strong>
       <Facts rows={[[ 'ZIP SHA-256',result.sha256],['Attempt in file',lineage?.attempt_id],['Export in file',lineage?.export_id]]}/>
+      {arithmetic && lineage?.workspace_id && <Facts rows={[[ 'Original workspace',lineage.workspace_id ]]}/>}
       {result.status === 'matches_selected_export' && <p>Verified all {arithmetic ? 'nine' : 'eight'} members, file hashes and selected attempt identity.</p>}
       {result.manifest && <details><summary>Manifest and file hashes in this ZIP</summary><pre tabIndex={0}>{JSON.stringify(result.manifest,null,2)}</pre></details>}</>}
   </div>

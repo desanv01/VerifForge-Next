@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 import threading
 import time
@@ -74,7 +75,7 @@ def control():
 
 
 def binding(root=None):
-    return repair_runtime.RepairRuntime(policy, control, artifacts.storage_root(root))
+    return repair_runtime.RepairRuntime(policy, control, artifacts.storage_root(root), TIMEOUT["attempt"])
 
 
 def advance(sessions, *, root=None):
@@ -127,7 +128,6 @@ def reconcile(dispatcher, worker, stop):
     from .dispatch import dispatch_pending
     from .arithmetic_transport import ping
     sessions = session_factory(make_engine())
-    stage = HEALTH.with_suffix(".pending")
     while not stop.is_set() and enabled():
         try:
             with sessions.begin() as db:
@@ -139,10 +139,12 @@ def reconcile(dispatcher, worker, stop):
                 simulator = ping()
             except (OSError, ValueError):
                 simulator = False
-            stage.write_text(json.dumps(dict(
-                timestamp=time.time(), generation=current()["generation"], release=os.environ["VF_ARITHMETIC_RELEASE"],
-                worker=registered, queue=registered, simulator=simulator, export=registered)))
-            stage.replace(HEALTH)
+            with tempfile.NamedTemporaryFile(dir=HEALTH.parent, prefix=".health-", delete=False) as stage:
+                stage.write(json.dumps(dict(
+                    timestamp=time.time(), generation=current()["generation"], release=os.environ["VF_ARITHMETIC_RELEASE"],
+                    worker=registered, queue=registered, simulator=simulator, export=registered)).encode())
+                os.fchmod(stage.fileno(), 0o644)
+            Path(stage.name).replace(HEALTH)
             advance(sessions)
             if registered:
                 dispatch_pending(sessions, dispatcher, control=control, repair_runtime=binding())

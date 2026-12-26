@@ -203,7 +203,7 @@ def admit(session, original_attempt_id, key, request, *, policy=None, control=No
     return job
 
 
-def attempt_allowed(session, attempt_id, *, policy=None, control=None, at=None):
+def attempt_allowed(session, attempt_id, *, policy=None, control=None, at=None, queued_headroom=0):
     """Main worker/dispatcher gate: None=ordinary attempt, False=repair fenced."""
     attempt = session.get(Attempt, attempt_id)
     case = session.scalar(select(RepairCase).where(RepairCase.campaign_id == attempt.campaign_id)) if attempt else None
@@ -213,6 +213,8 @@ def attempt_allowed(session, attempt_id, *, policy=None, control=None, at=None):
     job = session.get(RepairJob, case.job_id)
     try:
         at = _at(at)
+        if attempt.execution_status == "queued" and queued_headroom:
+            at += timedelta(seconds=queued_headroom)
         return bool(job.owner == "local" and job.status == "active" and job.active_case_id == case.id
             and case.status == "queued" and attempt is not None and attempt.lease == case.execution_lease
             and case.attempt_id == attempt_id
