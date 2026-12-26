@@ -109,7 +109,7 @@ jobs:
           uv sync --locked --dev
       - name: Unit, contract, controlled-process and SQLite API checks
         run: |
-          uv run --no-sync pytest tests -q --strict-config --strict-markers \
+          uv run --no-sync python -m pytest tests -q --strict-config --strict-markers \
             --ignore=tests/integration \
             --ignore=tests/evidence/test_live_rtl.py \
             --ignore=tests/arithmetic/test_live.py \
