@@ -199,6 +199,10 @@ def test_offline_reproduction_all_cases_and_csv(tmp_path, monkeypatch):
         shifted = reproduction.result.failure_signature.model_copy(update={"first_cycle": 6})
         evidence.require_original(replace(reproduction,
             result=reproduction.result.model_copy(update={"failure_signature": shifted})))
+    reproduction.outcome["trace"]["observations"][8]["r_valid"] = True
+    with pytest.raises(ValueError, match="schedule"):
+        evidence.require_original(reproduction)
+    reproduction.outcome["trace"]["observations"][8]["r_valid"] = False
     reproduction.outcome["trace"]["observations"][8]["r_data"] = 99
     with pytest.raises(ValueError):
         evidence.require_reproduction(parent, reproduction)
@@ -366,3 +370,15 @@ def test_windows_share_exclusive_publication_fallback(tmp_path, monkeypatch):
     transport._reserve_and_copy(stage, success, files, Event())
     assert not stage.exists()
     assert {file.name: file.read_bytes() for file in success.iterdir()} == files
+
+
+def test_linux_smoke_schedule_against_synthetic_controls():
+    from scripts.check_axi_lite_linux import cases, _control
+    from veriforge.axi_lite import AxiLiteTrace
+
+    for label, plan, size in cases():
+        assert plan.cycle_count == size
+        if plan.fixture_id == profile.CANDIDATE:
+            rows = AxiLiteTrace(observations=_observed(plan)).observations
+            _control(label, rows, plan)
+            assert oracle.check(plan, rows).verdict == "pass_within_scope"

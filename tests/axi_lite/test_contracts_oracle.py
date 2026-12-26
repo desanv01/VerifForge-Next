@@ -254,3 +254,44 @@ def test_versioned_observation_envelope_roundtrip_and_bounds():
     assert check(plan({}), {"schema_version": "wrong", "observations": observations({})}).verdict == "harness_error"
     with pytest.raises(ValidationError):
         AxiLiteTrace(observations=[observations({})[0]] * 4097)
+
+
+@pytest.mark.parametrize("edge,verdict", [(4, "pass_within_scope"), (5, "property_failure")])
+def test_ready_and_response_deadlines(edge, verdict):
+    request = {"ar_valid": True}
+    offered = plan(*([request] * edge), {})
+    outcome = check(offered, observations(*([{}] * (edge - 1)), {"ar_ready": True}, {"r_valid": True}))
+    assert outcome.verdict == verdict
+    delayed = plan(request, *([{}] * edge))
+    outcome = check(delayed, observations({"ar_ready": True}, *([{}] * (edge - 1)), {"r_valid": True}))
+    assert outcome.verdict == verdict
+
+
+@pytest.mark.parametrize("delay,verdict", [(8, "pass_within_scope"), (9, "inconclusive")])
+def test_write_half_and_backpressure_environment_limits(delay, verdict):
+    gap = [{}] * (delay - 1)
+    split = plan({"aw_valid": True}, *gap, {"w_valid": True}, {})
+    outcome = check(split, observations({"aw_ready": True}, *gap, {"w_ready": True}, {"b_valid": True}))
+    assert outcome.verdict == verdict and outcome.failure is None
+    stalled = plan({"ar_valid": True}, *([{"r_ready": False}] * delay), {})
+    outcome = check(stalled, observations({"ar_ready": True}, *([{"r_valid": True}] * (delay + 1))))
+    assert outcome.verdict == verdict and outcome.failure is None
+
+
+@pytest.mark.parametrize("channel,field", [("aw", "aw_prot"), ("ar", "ar_prot"), ("w", "w_strb")])
+def test_reset_cancels_unaccepted_offer_and_payload_is_held_until_reset(channel, field):
+    request = {channel + "_valid": True}
+    altered = check(plan(request, {**request, field: 1}), observations({}, {channel + "_ready": True}))
+    assert altered.verdict == "harness_error" and altered.failure is None
+    assert check(plan(request, {"reset_n": False}, {}), observations({}, {}, {})).verdict == "pass_within_scope"
+
+
+@pytest.mark.parametrize("channel", ["b", "r"])
+def test_early_or_repeated_response_is_not_a_transfer_for_a_new_request(channel):
+    request = {"ar_valid": True} if channel == "r" else {"aw_valid": True, "w_valid": True}
+    ready = {name.replace("valid", "ready"): True for name in request}
+    response = {channel + "_valid": True}
+    for got in (observations({**ready, **response}, {}, {}), observations(ready, response, response)):
+        result = check(plan(request, {}, {}), got)
+        assert result.verdict == "property_failure"
+        assert result.failure.failure_class == "axil.unsolicited_" + channel

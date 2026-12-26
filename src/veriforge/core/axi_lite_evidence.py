@@ -311,6 +311,20 @@ def require_original(study: Snapshot):
             or study.facts["checked_cycles"] != 8 or study.result.failure_signature is None
             or study.result.failure_signature.model_dump(mode="json") != SIGNATURE):
         raise ValueError("Expected the reviewed cycle-7 strobe witness")
+    rows = study.outcome["trace"]["observations"]
+    for channel, expected in (("aw", [2, 4]), ("w", [2, 4]), ("ar", [6]), ("b", [3, 5]), ("r", [7])):
+        offers = []
+        transfers = []
+        for i, (drive, observed) in enumerate(zip(profile.expand(study.experiment), rows, strict=True)):
+            sender, receiver = (drive, observed) if channel in {"aw", "w", "ar"} else (observed, drive)
+            if sender[channel + "_valid"]:
+                offers.append(i)
+                if receiver[channel + "_ready"]:
+                    transfers.append(i)
+        if offers != expected or transfers != expected:
+            raise ValueError("The original AXI-Lite handshake schedule changed")
+    if (rows[3]["b_resp"], rows[5]["b_resp"], rows[7]["r_resp"], rows[7]["r_data"]) != (0, 0, 0, 0xAABBCCDD):
+        raise ValueError("The original AXI-Lite responses changed")
 
 
 def require_reproduction(parent: Snapshot, study: Snapshot):
@@ -375,7 +389,7 @@ def _portable(plan, files, ids, provenance):
         f"VerifForge AXI-Lite studies\n{plan.fixture_id} / {plan.experiment_id}\n"
         f"Attempt {ids['attempt_id']}\nRunner {ids['runner_attempt_id']}\n"
         f"Execution completed. Verdict {outcome['verdict']} over {plan.cycle_count} rising edges.\n"
-        f"Checked {facts['checked_cycles']} settled pre-edge rows. Ignore payloads while VALID is low.\\n"
+        f"Checked {facts['checked_cycles']} settled pre-edge rows. Ignore payloads while VALID is low.\n"
         "The included checker is inert source for review. Only the recorded inputs were checked.\n"
         "Verify the registered export digest to establish origin. Verify the waveform separately.\n"
     ).encode()
