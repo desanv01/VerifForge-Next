@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from scripts import veriforge as launcher
     from execution import workspace
-    from execution.profile import ARITHMETIC, AXI_LITE, FIFO, MARKERS, PROFILES, for_action
+    from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, MARKERS, PROFILES, for_action
     from execution.runtime import StudyRuntime
 finally:
     sys.path.remove(str(Path(__file__).resolve().parents[1]))
@@ -32,11 +32,12 @@ def test_workspace_menu_and_default(profile):
 
 
 def test_explicit_top_level_profile_selection():
-    assert launcher.STUDY_MENU == {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE}
+    assert launcher.STUDY_MENU == {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED}
     assert for_action("axi_lite-restore") == AXI_LITE
     with pytest.raises(ValueError):
         for_action("unknown-history")
-    assert len(set(launcher.STUDY_ACTIONS)) == 13 * len(PROFILES)
+    assert len(set(launcher.STUDY_ACTIONS)) == 13 * len(PROFILES) + 1
+    assert for_action("guided-provider") == GUIDED
 
 
 @pytest.mark.parametrize("profile", (ARITHMETIC, AXI_LITE))

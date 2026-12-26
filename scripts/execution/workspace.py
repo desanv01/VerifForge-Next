@@ -8,7 +8,7 @@ import shutil
 from daily.backup import _census, _CONNECTION, _verified_dump
 from daily.support import HOME, ROOT, digest, docker, engine, exclusive, files, local_path, read, require, save
 from daily.workspace import reconcile_services
-from .profile import FIFO, MARKERS, PROFILES, for_action
+from .profile import FIFO, GUIDED, MARKERS, PROFILES, for_action
 from .runtime import StudyRuntime, ROLES
 
 DEFAULT = FIFO.default
@@ -30,6 +30,9 @@ def snapshot_info(path, profile=FIFO):
             "Choose a registered study snapshot.")
     pointer = read(profile.storage / "BackupRegistry" / (path.name + ".json"))
     header = path / "manifest.json"
+    if profile == GUIDED:
+        from guided.privacy import private_storage
+        private_storage(profile.storage, path.parent, path, header, path / "database.dump")
     saved = read(header)
     require(pointer["sha256"] == digest(header.read_bytes()) and saved["snapshot"] == path.name
             and saved["artifacts"] == files(local_path(path / "artifacts")), "Backup was modified.")
@@ -38,6 +41,9 @@ def snapshot_info(path, profile=FIFO):
 
 def snapshot(ws):
     require(not ws.state["services"], "Stop studies before making a backup.")
+    if ws.profile == GUIDED:
+        require(not (ws.record.parent / ws.owner / "custody" / "unsettled.json").exists(),
+                "Choose M on the original installed release to reconcile the local receipt first.")
     ws.verify_install()
     server = ws.ensure_db()
     try:
@@ -46,10 +52,17 @@ def snapshot(ws):
         inventory = files(ws.artifacts)
         path = ws.profile.storage / "Backups" / secrets.token_hex(16)
         local_path(path).mkdir(parents=True, exist_ok=False)
+        if ws.profile == GUIDED:
+            from guided.privacy import private_storage
+            private_storage(GUIDED.storage, path.parent, path)
+            # Check the inherited descriptor on the actual file while it is empty.
+            (path / "database.dump").touch(exist_ok=False)
+            private_storage(path / "database.dump")
         raw = docker("exec", "--user", "70:70", server, "pg_dump", *_CONNECTION,
                      "--format=custom", "--schema=public", "--no-security-labels", "--no-comments",
                      step="Create private study snapshot", limit=120)
-        with (path / "database.dump").open("xb") as stream:
+        with (path / "database.dump").open("r+b" if ws.profile == GUIDED else "xb") as stream:
+            require(os.fstat(stream.fileno()).st_size == 0, "Unexpected data in new snapshot.")
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
@@ -57,7 +70,8 @@ def snapshot(ws):
         require(files(ws.artifacts) == inventory == files(path / "artifacts")
                 and _census(ws, fifo_studies=True) == census, "Evidence changed during backup.")
         save(path / "manifest.json", dict(id=ws.owner, cluster=ws.state["cluster"], snapshot=path.name,
-             dump_bytes=len(raw), dump_sha256=digest(raw), release=ws.release, census=census, artifacts=inventory))
+             dump_bytes=len(raw), dump_sha256=digest(raw), release=ws.release, census=census, artifacts=inventory,
+             **({"mode": ws.state["mode"]} if ws.profile == GUIDED else {})))
         save(ws.profile.storage / "BackupRegistry" / (path.name + ".json"),
              {"sha256": digest((path / "manifest.json").read_bytes())})
         snapshot_info(path, ws.profile)
@@ -67,7 +81,7 @@ def snapshot(ws):
         ws.stop()
 
 
-def create(root, engine_id, source=None, profile=FIFO):
+def create(root, engine_id, source=None, profile=FIFO, *, rehearsal=False):
     require(root.parent != root and not root.is_relative_to(ROOT)
             and not any(root.is_relative_to(p.storage) for p in PROFILES)
             and not any(root.is_relative_to(HOME / d) for d in ("Registry", "Backups", "BackupRegistry"))
@@ -79,7 +93,9 @@ def create(root, engine_id, source=None, profile=FIFO):
     require(release.get("profile", "fifo") == profile.slug and release["engine"] == engine_id and release["policy"] == files(profile.policy), "Review installation first.")
     key = secrets.token_hex(16)
     ws = StudyRuntime(dict(root=str(root), id=key, data_id=key, phase="creating", services={}, volumes={},
-                          compute=False, release=release, snapshot=str(source) if source else None), profile)
+                          compute=False, release=release, snapshot=str(source) if source else None,
+                          **({"mode": saved["mode"] if saved else ("rehearsal" if rehearsal else "live")}
+                             if profile == GUIDED else {})), profile)
     root.mkdir(parents=True, exist_ok=False)
     ws.control.mkdir(parents=True)
     shutil.copytree(profile.policy, ws.policy)
@@ -117,9 +133,17 @@ def setup(ws):
                 ws.client("migrate")
         require(ws.sql("SELECT version_num FROM alembic_version") == "15edarepairjobs", "Schema needs review.")
         if not state["snapshot"]:
+            if ws.profile == GUIDED and ws.sql("SELECT to_regclass('public.guided_slot') IS NULL") == "t":
+                ws.sql(f"SET vf.guided_mode = '{state['mode']}';\n"
+                       + (ws.policy / "schema-v1.sql").read_text(encoding="utf-8"))
             ws.admin("seed")
         if ws.sql("SELECT count(*) FROM pg_roles WHERE rolname IN ('vf_api','vf_worker','vf_history')") == "0":
-            ws.sql((ws.policy / "roles.sql").read_text())
+            ws.sql((ws.policy / "roles.sql").read_text(encoding="utf-8"))
+        if ws.profile == GUIDED:
+            from guided.privacy import verify_roles
+            verify_roles(ws)
+            require(ws.sql("SELECT mode FROM guided_slot WHERE id=1 AND version=1") == state["mode"],
+                    "Guided mode or schema version mismatch.")
         census = _census(ws, fifo_studies=True)
         if state["snapshot"]:
             saved, _ = snapshot_info(Path(state["snapshot"]), ws.profile)
@@ -142,7 +166,8 @@ def run(args):
         engine_id = engine()
         if action in {"create", "restore"}:
             require(action == "create" or args.snapshot, "Select a snapshot for restore.")
-            return setup(create(root, engine_id, local_path(args.snapshot) if action == "restore" else None, profile))
+            return setup(create(root, engine_id, local_path(args.snapshot) if action == "restore" else None,
+                                profile, rehearsal=getattr(args, "rehearsal", False)))
         ws = select(root, profile)
         require(engine_id == ws.release["engine"], "Check Docker Desktop engine identity.")
         if action == "recover":
@@ -157,22 +182,32 @@ def run(args):
             for role in ("db", *ROLES):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
-            return {"workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
+            return {**({"mode": ws.state["mode"], "restored": bool(ws.state["snapshot"])}
+                       if profile == GUIDED else {}), "workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
                     "publications": ws.state.get("publications"),
                     "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute"),
                     "workspace_free_bytes": shutil.disk_usage(root).free,
                     "simulator_image": ws.release["simulator"], "versions": ws.release.get("versions")}
         require(ws.state["phase"] == "ready", "Use workspace recovery first.")
+        if profile == GUIDED and action == "provider":
+            from guided.bridge import process
+            return process(ws, args.json)
         if action == "backup":
             return snapshot(ws)
         if action in {"use-installed", "rollback"}:
             require(not ws.state["services"], "Stop studies first.")
+            if profile == GUIDED:
+                require(not (ws.record.parent / ws.owner / "custody" / "unsettled.json").exists(),
+                        "Reconcile the local receipt before switching releases.")
             saved, _ = snapshot_info(Path(ws.state.get("last_snapshot") or "."), profile)
             require(saved["id"] == ws.owner and saved["artifacts"] == files(ws.artifacts),
                     "A current verified backup is required.")
             ws.verify_install()
             ws.ensure_db()
             try:
+                if profile == GUIDED:
+                    from guided.privacy import verify_roles
+                    verify_roles(ws)
                 require(_census(ws, fifo_studies=True) == saved["census"],
                         "Saved studies changed. Create a fresh backup.")
             finally:

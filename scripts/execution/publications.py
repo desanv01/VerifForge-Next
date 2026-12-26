@@ -1,4 +1,4 @@
-"""Reconcile AXI files only under the controller lock with both writers stopped."""
+"""Reconcile AXI or Guided FIFO files only under the controller lock with both writers stopped."""
 import json
 import re
 import secrets
@@ -17,11 +17,12 @@ SELECT json_build_object(
 """
 
 
-def reconcile(ws):
+def reconcile(ws, *, guided=False):
     require(set(ws.state["services"]) == {"db"}, "Stop study roles before checking files.")
     root = ws.artifacts
     require(local_path(root) == ws.root / "artifacts", "Check the registered evidence folder.")
-    records = json.loads(ws.sql(_INVENTORY))
+    query = _INVENTORY.replace("axi_lite.published", "fifo.published") if guided else _INVENTORY
+    records = json.loads(ws.sql(query))
     expected = records["attempts"]
     exports = records["exports"]
     require(all(re.fullmatch(_UUID, key) for key in (*expected, *exports)), "Unknown publication ID.")
@@ -54,7 +55,7 @@ def reconcile(ws):
             damaged.append(key)
 
     for path in root.iterdir():
-        if path.name in expected or path.name == ".axi_lite-ready":
+        if path.name in expected or path.name == (".fifo-ready" if guided else ".axi_lite-ready"):
             continue
         if path.name == "exports" and path.is_dir():
             for directory in path.iterdir():

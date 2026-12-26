@@ -9,7 +9,7 @@ import type { Campaign } from './model'
 import { Evidence } from './Evidence'
 import { Compare, Trace } from './Trace'
 
-export function Investigation({ page }: { page:Page }) {
+export function Investigation({ page,guided }: { page:Page; guided?:boolean }) {
   const { api,open,scope } = useDesk()
   const result = useQuery({
     queryKey:['campaign',page.id,page.attempt,scope.capabilities.simulation],
@@ -19,10 +19,10 @@ export function Investigation({ page }: { page:Page }) {
   if (result.error) return <><Notice error={result.error} retry={result.refetch}/>
     <button onClick={() => open({id:'history'})}>View history</button></>
   if (!result.data) return <p role="status">Opening selected investigation…</p>
-  return <Study key={identity(result.data)} c={result.data} page={page}/>
+  return <Study key={identity(result.data)} c={result.data} page={page} guided={guided}/>
 }
 
-function Study({ c,page }: { c:Campaign;page:Page }) {
+function Study({ c,page,guided }: { c:Campaign;page:Page;guided?:boolean }) {
   const { api,scope,busy,mutate,open,copy,records } = useDesk()
   const [confirm,set] = useState<'replay'|'cancel'>()
   const queryClient = useQueryClient()
@@ -66,10 +66,10 @@ function Study({ c,page }: { c:Campaign;page:Page }) {
         <p>{c.stimulus.length} cycles · {a ? 'Attempt' : 'Campaign'} <code title={identity(c)}>{short(identity(c))}</code> · Input <code>{short(c.stimulus_sha256)}</code></p>
       </div>
       <div className="iv-actions">
-        {(draft || checked) && <button disabled={busy} onClick={() => copy(c)}>Edit and run</button>}
-        {draft && <button className="iv-primary" disabled={busy || !permitted} onClick={() => act('start')}>Run <Icon name="arrow"/></button>}
+        {!guided && (draft || checked) && <button disabled={busy} onClick={() => copy(c)}>Edit and run</button>}
+        {!guided && draft && <button className="iv-primary" disabled={busy || !permitted} onClick={() => act('start')}>Run <Icon name="arrow"/></button>}
         {live && <button disabled={busy || scope.capabilities.queue === 'disabled'} onClick={() => set('cancel')}>Cancel run</button>}
-        {checked && <button className="iv-primary" disabled={busy || !permitted || !c.replay_ready}
+        {!guided && checked && <button className="iv-primary" disabled={busy || !permitted || !c.replay_ready}
           onClick={() => set('replay')}>Replay exact stimulus <Icon name="arrow"/></button>}
       </div>
     </div>

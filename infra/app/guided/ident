@@ -1,0 +1,4 @@
+guided daemon vf_api
+guided bin vf_worker
+guided daemon vf_history
+guided lp vf_guided
