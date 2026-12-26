@@ -1,5 +1,6 @@
 """Trusted child entrypoint for curated arithmetic fixtures."""
 import json
+import os
 import sys
 from pathlib import Path
 from cocotb_tools.runner import get_runner
@@ -7,6 +8,10 @@ from cocotb_tools.runner import get_runner
 
 def main():
     job = json.loads(Path(sys.argv[1]).read_text())
+    # Rebuild every model. These short traces cost much more to compile
+    # than to execute. Pin GNU Make's Verilator C++ optimization settings
+    # here so this build policy is part of the recorded job hash.
+    os.environ["MAKEFLAGS"] = "OPT_GLOBAL=-O0 OPT_FAST=-O0 OPT_SLOW=-O0"
     runner = get_runner("verilator")
     runner.build(sources=[job["source"]], hdl_toplevel="multiplier", build_dir=job["build"],
                  parameters=job["parameters"], build_args=["-Wno-fatal"], waves=True)
