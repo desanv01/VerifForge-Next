@@ -51,16 +51,23 @@ def publish(context, release, online, profile=FIFO):
         probe = ["run", "--pull", "never", "--rm", "--network", "none", "--read-only",
                  "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "python"]
         common = "from veriforge.core import arithmetic_profile as p; p.preset(); "
-        cli(*probe, release["image"], "-B", "-c", common +
+        app_versions = cli(*probe, release["image"], "-B", "-c", common +
             "from veriforge.api import arithmetic_workbench; "
             "from veriforge.core import arithmetic_runtime, arithmetic_evidence; "
-            "[p.preview(x) for x in p.six_plans()]", step="Verify installed arithmetic suite")
-        cli(*probe, image_id(simulator), "-B", "-c", common +
+            "[p.preview(x) for x in p.six_plans()]; "
+            "import json, importlib.metadata as m; print(json.dumps({k:m.version(k) for k in "
+            "('fastapi','psycopg','SQLAlchemy','rq','pydantic')}))", step="Verify installed arithmetic suite")
+        sim_versions = cli(*probe, image_id(simulator), "-B", "-c", common +
             "from veriforge.core import arithmetic_transport; "
             "import cocotb, subprocess; from find_libpython import find_libpython; "
             "assert find_libpython() and cocotb.__version__ == '2.0.1'; "
-            "assert subprocess.check_output(['verilator','--version']).startswith(b'Verilator 5.042 ')",
+            "import json, platform, pydantic; "
+            "tools = {k:subprocess.check_output([k,'--version'], text=True).splitlines()[0] "
+            "for k in ('verilator','g++','make')}; assert tools['verilator'].startswith('Verilator 5.042 '); "
+            "print(json.dumps(dict(tools, python=platform.python_version(), cocotb=cocotb.__version__, "
+            "pydantic=pydantic.__version__)))",
             step="Verify installed arithmetic tools")
+        release["versions"] = {"app": json.loads(app_versions), "simulator": json.loads(sim_versions)}
     release.update(scheduler=image_id(BROKER), simulator=prior["simulator"] if reuse else image_id(simulator),
                    simulator_inputs=inputs, toolchain=toolchain,
                    policy=files(context / profile.policy.relative_to(ROOT)))

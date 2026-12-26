@@ -22,6 +22,7 @@ QUEUE = "vf-live-arithmetic"
 TARGET = "veriforge.core.arithmetic_runtime.deliver"
 TIMEOUT = {"attempt": 145, "export": 60}
 _worker_deadline = None
+_worker_probe = None
 
 
 def current():
@@ -49,8 +50,15 @@ def readiness():
     flags = dict(worker=False, queue=False, simulator=False, export=False)
     try:
         session = current()
-        if session["compute"] and HEALTH.is_file() and not HEALTH.is_symlink() and HEALTH.stat().st_size < 1024:
-            record = json.loads(HEALTH.read_bytes())
+        if _worker_deadline is not None:
+            # Do not poll an actively replaced cross-VM file from inside
+            # the worker. A stalled monitor invalidates its grant within 8 s.
+            probe = _worker_probe
+            if probe and 0 <= time.monotonic() - probe[0] < 8:
+                return dict(probe[1])
+        elif session["compute"] and HEALTH.is_file() and not HEALTH.is_symlink():
+            with HEALTH.open("rb") as stream:
+                record = json.loads(stream.read(1024))
             if (record["generation"] == session["generation"] and record["release"] == os.environ["VF_ARITHMETIC_RELEASE"]
                     and 0 <= time.time() - record["timestamp"] < 8):
                 return {key: record[key] is True for key in flags}
@@ -124,29 +132,51 @@ class Dispatcher:
         self.send("export", ident)
 
 
-def reconcile(dispatcher, worker, stop):
-    from .dispatch import dispatch_pending
+def monitor(worker, stop):
+    """Probe independently of evidence rechecks and of RQ's blocking pop."""
+    global _worker_probe
+    from redis import Redis
     from .arithmetic_transport import ping
+    connection = Redis(unix_socket_path="/broker/valkey", socket_connect_timeout=2, socket_timeout=2)
+    while not stop.is_set() and enabled():
+        try:
+            registered = bool(connection.ping() and connection.exists(worker.key))
+            try:
+                simulator = ping()
+            except (OSError, ValueError):
+                simulator = False
+            flags = dict(worker=registered, queue=registered, simulator=simulator, export=registered)
+            _worker_probe = time.monotonic(), flags
+        except Exception as exc:
+            _worker_probe = None
+            print("ARITHMETIC health unavailable:", type(exc).__name__, flush=True)
+            stop.wait(1)
+            continue
+        try:
+            with tempfile.NamedTemporaryFile(dir=HEALTH.parent, prefix=".health-", delete=False) as stage:
+                stage.write(json.dumps(dict(
+                    timestamp=time.time(), generation=current()["generation"], release=os.environ["VF_ARITHMETIC_RELEASE"],
+                    **flags)).encode())
+                os.fchmod(stage.fileno(), 0o644)
+            Path(stage.name).replace(HEALTH)
+        except OSError as exc:
+            # API admission expires independently if its handoff cannot
+            # refresh. Never infer worker loss from sharing violations.
+            print("ARITHMETIC handoff unavailable:", type(exc).__name__, flush=True)
+        stop.wait(1)
+    connection.close()
+
+
+def reconcile(dispatcher, stop):
+    from .dispatch import dispatch_pending
     sessions = session_factory(make_engine())
     while not stop.is_set() and enabled():
         try:
             with sessions.begin() as db:
                 service.recover_stale(db, stale_seconds=45)
                 artifacts.recover_exports(db)
-            queue = dispatcher.queue
-            registered = bool(queue.connection.ping() and queue.connection.exists(worker.key))
-            try:
-                simulator = ping()
-            except (OSError, ValueError):
-                simulator = False
-            with tempfile.NamedTemporaryFile(dir=HEALTH.parent, prefix=".health-", delete=False) as stage:
-                stage.write(json.dumps(dict(
-                    timestamp=time.time(), generation=current()["generation"], release=os.environ["VF_ARITHMETIC_RELEASE"],
-                    worker=registered, queue=registered, simulator=simulator, export=registered)).encode())
-                os.fchmod(stage.fileno(), 0o644)
-            Path(stage.name).replace(HEALTH)
             advance(sessions)
-            if registered:
+            if readiness()["queue"]:
                 dispatch_pending(sessions, dispatcher, control=control, repair_runtime=binding())
                 artifacts.dispatch_exports(sessions, dispatcher)
         except Exception as exc:
@@ -189,13 +219,16 @@ def work():
     queue = Queue(QUEUE, connection=connection, serializer=JSONSerializer)
     worker = ArithmeticWorker([queue], connection=connection, serializer=JSONSerializer, worker_ttl=180)
     stop = threading.Event()
-    thread = threading.Thread(target=reconcile, args=(Dispatcher(queue), worker, stop), daemon=True)
+    health = threading.Thread(target=monitor, args=(worker, stop), daemon=True)
+    health.start()
+    thread = threading.Thread(target=reconcile, args=(Dispatcher(queue), stop), daemon=True)
     thread.start()
     try:
         worker.work(logging_level="WARNING")
     finally:
         stop.set()
         thread.join(4)
+        health.join(7)
         HEALTH.unlink(missing_ok=True)
 
 

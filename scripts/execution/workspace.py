@@ -158,7 +158,9 @@ def run(args):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
             return {"workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
-                    "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute")}
+                    "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute"),
+                    "workspace_free_bytes": shutil.disk_usage(root).free,
+                    "simulator_image": ws.release["simulator"], "versions": ws.release.get("versions")}
         require(ws.state["phase"] == "ready", "Use workspace recovery first.")
         if action == "backup":
             return snapshot(ws)

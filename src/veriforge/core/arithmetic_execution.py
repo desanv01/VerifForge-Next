@@ -265,8 +265,16 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
         return not lost.is_set() and active(launch)
 
     def authorized(session, *, lock=False):
-        return (live() and runtime.running() == "RUNNING"
-                and repair_runtime.allowed(session, attempt_id, runtime=runtime, lock=lock) is authority)
+        if not live():
+            reason = "grant or heartbeat"
+        elif runtime.running() != "RUNNING":
+            reason = "worker readiness"
+        elif repair_runtime.allowed(session, attempt_id, runtime=runtime, lock=lock) is not authority:
+            reason = "job authority"
+        else:
+            return True
+        print("Arithmetic attempt fenced:", reason, flush=True)
+        return False
 
     token = LeaseCancellation(sessions, attempt_id, lease, control=runtime.running, authorization=authorized)
 
@@ -276,8 +284,8 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
                 with sessions.begin() as session:
                     if authorized(session) and service.heartbeat(session, attempt_id, lease):
                         continue
-            except Exception:
-                pass
+            except Exception as exc:
+                print("Arithmetic heartbeat failed:", type(exc).__name__, flush=True)
             lost.set()
             return
 
