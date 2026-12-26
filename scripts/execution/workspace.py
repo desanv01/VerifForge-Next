@@ -1,4 +1,4 @@
-"""Registered, physically separate FIFO studies and verified cold snapshots."""
+"""Registered, physically separate studies and verified cold snapshots."""
 import os
 from pathlib import Path
 import re
@@ -8,30 +8,27 @@ import shutil
 from daily.backup import _census, _CONNECTION, _verified_dump
 from daily.support import HOME, ROOT, digest, docker, engine, exclusive, files, local_path, read, require, save
 from daily.workspace import reconcile_services
-from .install import ACTIVE
-from .runtime import FifoRuntime, ROLES
+from .profile import ARITHMETIC, FIFO
+from .runtime import StudyRuntime, ROLES
 
-DEFAULT = HOME / "Workspaces" / "FIFO studies"
-REGISTRY = HOME / "FIFO" / "Registry"
-BACKUPS = HOME / "FIFO" / "Backups"
-POLICY = ROOT / "infra/app/execution"
+DEFAULT = FIFO.default
 
 
-def select(root):
-    mark = read(root / "fifo.json")
+def select(root, profile=FIFO):
+    mark = read(root / f"{profile.slug}.json")
     key = mark["id"]
-    require(re.fullmatch("[0-9a-f]{32}", key) and mark == {"id": key, "format": "fifo.v1"},
-            "Invalid FIFO workspace marker.")
-    ws = FifoRuntime(read(REGISTRY / (key + ".json")))
-    require(ws.root == root and ws.owner == key, "Select the original registered FIFO workspace.")
+    require(re.fullmatch("[0-9a-f]{32}", key) and mark == {"id": key, "format": f"{profile.slug}.v1"},
+            "Invalid study workspace marker.")
+    ws = StudyRuntime(read(profile.storage / "Registry" / (key + ".json")), profile)
+    require(ws.root == root and ws.owner == key and ws.release.get("profile", "fifo") == profile.slug, "Select the original registered study workspace.")
     return ws
 
 
-def snapshot_info(path):
+def snapshot_info(path, profile=FIFO):
     path = local_path(path)
-    require(path.parent == BACKUPS and re.fullmatch("[a-f0-9]{32}", path.name),
-            "Choose a registered FIFO snapshot.")
-    pointer = read(HOME / "FIFO/BackupRegistry" / (path.name + ".json"))
+    require(path.parent == profile.storage / "Backups" and re.fullmatch("[a-f0-9]{32}", path.name),
+            "Choose a registered study snapshot.")
+    pointer = read(profile.storage / "BackupRegistry" / (path.name + ".json"))
     header = path / "manifest.json"
     saved = read(header)
     require(pointer["sha256"] == digest(header.read_bytes()) and saved["snapshot"] == path.name
@@ -40,18 +37,18 @@ def snapshot_info(path):
 
 
 def snapshot(ws):
-    require(not ws.state["services"], "Stop FIFO studies before making a backup.")
+    require(not ws.state["services"], "Stop studies before making a backup.")
     ws.verify_install()
     server = ws.ensure_db()
     try:
         ws.seal()
         census = _census(ws, fifo_studies=True)
         inventory = files(ws.artifacts)
-        path = BACKUPS / secrets.token_hex(16)
+        path = ws.profile.storage / "Backups" / secrets.token_hex(16)
         local_path(path).mkdir(parents=True, exist_ok=False)
         raw = docker("exec", "--user", "70:70", server, "pg_dump", *_CONNECTION,
                      "--format=custom", "--schema=public", "--no-security-labels", "--no-comments",
-                     step="Create private FIFO snapshot", limit=120)
+                     step="Create private study snapshot", limit=120)
         with (path / "database.dump").open("xb") as stream:
             stream.write(raw)
             stream.flush()
@@ -61,37 +58,38 @@ def snapshot(ws):
                 and _census(ws, fifo_studies=True) == census, "Evidence changed during backup.")
         save(path / "manifest.json", dict(id=ws.owner, cluster=ws.state["cluster"], snapshot=path.name,
              dump_bytes=len(raw), dump_sha256=digest(raw), release=ws.release, census=census, artifacts=inventory))
-        save(HOME / "FIFO/BackupRegistry" / (path.name + ".json"),
+        save(ws.profile.storage / "BackupRegistry" / (path.name + ".json"),
              {"sha256": digest((path / "manifest.json").read_bytes())})
-        snapshot_info(path)
+        snapshot_info(path, ws.profile)
         ws.persist(last_snapshot=str(path))
         return {"state": "verified snapshot", "snapshot": str(path)}
     finally:
         ws.stop()
 
 
-def create(root, engine_id, source=None):
-    require(root.parent != root and not root.is_relative_to(ROOT) and not root.is_relative_to(HOME / "FIFO")
+def create(root, engine_id, source=None, profile=FIFO):
+    require(root.parent != root and not root.is_relative_to(ROOT) and not root.is_relative_to(FIFO.storage)
+            and not root.is_relative_to(ARITHMETIC.storage)
             and not root.is_relative_to(HOME / "Registry") and not root.is_relative_to(HOME / "Backups")
             and not root.exists(), "Use a new personal folder outside project and controller storage.")
-    require(not any((p / marker).exists() for p in root.parents for marker in ("workspace.json", "fifo.json")),
+    require(not any((p / marker).exists() for p in root.parents for marker in ("workspace.json", "fifo.json", "arithmetic.json")),
             "Nested workspace refused.")
-    saved = snapshot_info(source)[0] if source else None
-    release = saved["release"] if saved else read(ACTIVE)
-    require(release["engine"] == engine_id and release["policy"] == files(POLICY), "Review installation first.")
+    saved = snapshot_info(source, profile)[0] if source else None
+    release = saved["release"] if saved else read(profile.installed)
+    require(release.get("profile", "fifo") == profile.slug and release["engine"] == engine_id and release["policy"] == files(profile.policy), "Review installation first.")
     key = secrets.token_hex(16)
-    ws = FifoRuntime(dict(root=str(root), id=key, data_id=key, phase="creating", services={}, volumes={},
-                          compute=False, release=release, snapshot=str(source) if source else None))
+    ws = StudyRuntime(dict(root=str(root), id=key, data_id=key, phase="creating", services={}, volumes={},
+                          compute=False, release=release, snapshot=str(source) if source else None), profile)
     root.mkdir(parents=True, exist_ok=False)
     ws.control.mkdir(parents=True)
-    shutil.copytree(POLICY, ws.policy)
+    shutil.copytree(profile.policy, ws.policy)
     if saved:
         shutil.copytree(source / "artifacts", ws.artifacts, symlinks=True)
     else:
         ws.artifacts.mkdir()
     ws.verify_install()
     ws.persist()
-    save(root / "fifo.json", {"format": "fifo.v1", "id": key})
+    save(root / f"{profile.slug}.json", {"format": f"{profile.slug}.v1", "id": key})
     return ws
 
 
@@ -109,12 +107,12 @@ def setup(ws):
     if state["phase"] == "schema":
         if ws.sql("SELECT count(*) FROM pg_tables WHERE schemaname='public'") == "0":
             if state["snapshot"]:
-                saved, raw = snapshot_info(Path(state["snapshot"]))
+                saved, raw = snapshot_info(Path(state["snapshot"]), ws.profile)
                 require(ws.owner != saved["id"] and state["cluster"] != saved["cluster"],
                         "A restore needs a new physical workspace.")
                 docker("exec", "-i", "--user", "70:70", server, "pg_restore", *_CONNECTION,
                        "--single-transaction", "--exit-on-error", "--schema=public",
-                       data=raw, step="Restore FIFO snapshot", limit=120)
+                       data=raw, step="Restore study snapshot", limit=120)
             else:
                 ws.client("migrate")
         require(ws.sql("SELECT version_num FROM alembic_version") == "15edarepairjobs", "Schema needs review.")
@@ -124,7 +122,7 @@ def setup(ws):
             ws.sql((ws.policy / "roles.sql").read_text())
         census = _census(ws, fifo_studies=True)
         if state["snapshot"]:
-            saved, _ = snapshot_info(Path(state["snapshot"]))
+            saved, _ = snapshot_info(Path(state["snapshot"]), ws.profile)
             require(census == saved["census"] and files(ws.artifacts) == saved["artifacts"]
                     and ws.release == saved["release"], "Restored records do not match.")
         ws.persist(phase="ready", schema=census["schema_sha256"])
@@ -133,18 +131,19 @@ def setup(ws):
 
 
 def run(args):
-    action = args.action.removeprefix("fifo-")
+    profile = ARITHMETIC if args.action.startswith("arithmetic-") else FIFO
+    action = args.action.removeprefix(profile.slug + "-")
     if action == "install":
         from daily.install import install
-        return install(args.online, execution=True)
+        return install(args.online, execution=True, profile=profile)
     root = local_path(args.workspace)
-    require(root.name and root.name.isprintable() and len(root.name) <= 128, "Invalid FIFO workspace name.")
+    require(root.name and root.name.isprintable() and len(root.name) <= 128, "Invalid study workspace name.")
     with exclusive(HOME / "Locks" / digest(str(root).casefold().encode())):
         engine_id = engine()
         if action in {"create", "restore"}:
             require(action == "create" or args.snapshot, "Select a snapshot for restore.")
-            return setup(create(root, engine_id, local_path(args.snapshot) if action == "restore" else None))
-        ws = select(root)
+            return setup(create(root, engine_id, local_path(args.snapshot) if action == "restore" else None, profile))
+        ws = select(root, profile)
         require(engine_id == ws.release["engine"], "Check Docker Desktop engine identity.")
         if action == "recover":
             reconcile_services(ws)
@@ -159,24 +158,26 @@ def run(args):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
             return {"workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
-                    "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute")}
-        require(ws.state["phase"] == "ready", "Use FIFO recovery first.")
+                    "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute"),
+                    "workspace_free_bytes": shutil.disk_usage(root).free,
+                    "simulator_image": ws.release["simulator"], "versions": ws.release.get("versions")}
+        require(ws.state["phase"] == "ready", "Use workspace recovery first.")
         if action == "backup":
             return snapshot(ws)
         if action in {"use-installed", "rollback"}:
-            require(not ws.state["services"], "Stop FIFO studies first.")
-            saved, _ = snapshot_info(Path(ws.state.get("last_snapshot") or "."))
+            require(not ws.state["services"], "Stop studies first.")
+            saved, _ = snapshot_info(Path(ws.state.get("last_snapshot") or "."), profile)
             require(saved["id"] == ws.owner and saved["artifacts"] == files(ws.artifacts),
                     "A current verified backup is required.")
             ws.verify_install()
             ws.ensure_db()
             try:
                 require(_census(ws, fifo_studies=True) == saved["census"],
-                        "Saved studies changed. Create a fresh FIFO backup.")
+                        "Saved studies changed. Create a fresh backup.")
             finally:
                 ws.stop()
-            release = read(ACTIVE) if action == "use-installed" else ws.state.get("previous")
-            require(release and release["engine"] == engine_id and release["pg"] == ws.release["pg"]
+            release = read(profile.installed) if action == "use-installed" else ws.state.get("previous")
+            require(release and release.get("profile", "fifo") == profile.slug and release["engine"] == engine_id and release["pg"] == ws.release["pg"]
                     and release["policy"] == ws.release["policy"], "Release needs a separate migration.")
             ws.release = release
             ws.verify_install()
@@ -184,5 +185,5 @@ def run(args):
             return {"state": "selected", "release": release["head"]}
         if action == "restart-api":
             return ws.restart_api()
-        require(action in {"history", "enable"}, "Unknown FIFO action.")
+        require(action in {"history", "enable"}, "Unknown study action.")
         return ws.open(compute=action == "enable")

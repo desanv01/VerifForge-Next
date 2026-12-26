@@ -19,6 +19,7 @@ class RepairRuntime:
     policy_reader: object = None
     control: object = None
     root: Path | None = None
+    queued_headroom: int = 0
 
     def __post_init__(self):
         if self.root is not None:
@@ -84,7 +85,7 @@ def allowed(session, attempt_id, *, runtime=None, at=None, lock=False):
                 jobs._lock(session, case.job_id)  # Repair job -> campaign authority order.
         runtime = resolve(runtime)
         return jobs.attempt_allowed(session, attempt_id, policy=runtime.policy(),
-                                    control=runtime.running, at=at)
+                                    control=runtime.running, at=at, queued_headroom=runtime.queued_headroom)
     except Exception:
         return False
 

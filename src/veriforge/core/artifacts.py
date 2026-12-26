@@ -249,9 +249,8 @@ def recover_exports(session):
     return session.execute(update(EvidenceExport).where(EvidenceExport.status == "running", EvidenceExport.started_at < now() - timedelta(seconds=120)).values(status="failed", lease=identifier(), error_type="WorkerInterrupted", finished_at=now())).rowcount
 
 
-def _fifo_export(sessions, row, destination, root, workspace_id, guard):
+def _workspace_export(sessions, row, destination, root, workspace_id, guard, build_zip):
     """A single verified in-memory snapshot. Never stage unrequested simulator files."""
-    from .fifo_evidence import build_zip
     with sessions() as session:
         data = build_zip(session, row, workspace_id, root=root)
     if not guard():
@@ -280,11 +279,17 @@ def _fifo_export(sessions, row, destination, root, workspace_id, guard):
     return {"accepted": bool(published.rowcount)}
 
 
-def execute_export(export_id, *, sessions=None, root=None, fifo_workspace=None, guard=None):
+def execute_export(export_id, *, sessions=None, root=None, fifo_workspace=None, guard=None,
+                   workspace_id=None, build_zip=None):
     from .database import make_engine, session_factory
+    if fifo_workspace is not None:
+        from .fifo_evidence import build_zip
+        workspace_id = fifo_workspace
+    if (workspace_id is None) != (build_zip is None):
+        raise ValueError("Workspace exports require a trusted builder and workspace")
     sessions = sessions or session_factory(make_engine())
     with sessions.begin() as session:
-        if fifo_workspace is not None and (not fifo_workspace or guard is None or not guard()):
+        if workspace_id is not None and (not workspace_id or guard is None or not guard()):
             return {"accepted": False}
         # Atomic claim independently guards duplicate RQ delivery.
         claimed = session.execute(update(EvidenceExport).where(EvidenceExport.id == export_id, EvidenceExport.status == "queued").values(status="running", started_at=now()))
@@ -292,7 +297,7 @@ def execute_export(export_id, *, sessions=None, root=None, fifo_workspace=None, 
             return {"accepted": False}
         row = owned_export(session, export_id)
         attempt_id, lease = row.attempt_id, row.lease
-        if fifo_workspace is not None and not guard():
+        if workspace_id is not None and not guard():
             session.rollback()
             return {"accepted": False}
     destination = None
@@ -300,8 +305,8 @@ def execute_export(export_id, *, sessions=None, root=None, fifo_workspace=None, 
     files = {}
     try:
         destination = export_path(row, root)
-        if fifo_workspace is not None:
-            return _fifo_export(sessions, row, destination, root, fifo_workspace, guard)
+        if workspace_id is not None:
+            return _workspace_export(sessions, row, destination, root, workspace_id, guard, build_zip)
         with sessions() as session:
             directory, experiment, result, _ = attempt_snapshot(session, attempt_id, root=root, checked_required=True)
         # Export only from a private verified byte snapshot. An evidence-directory
@@ -335,9 +340,9 @@ def execute_export(export_id, *, sessions=None, root=None, fifo_workspace=None, 
                 destination.unlink(missing_ok=True)
             return {"accepted": bool(published.rowcount)}
     except Exception as error:
-        # A FIFO failure can include a lost DB acknowledgment or a pre-existing
+        # A workspace failure can include a lost DB acknowledgment or a pre-existing
         # destination. Preserve private bytes until lease-aware reconciliation.
-        if destination is not None and fifo_workspace is None:
+        if destination is not None and workspace_id is None:
             try:
                 no_links(destination)
                 destination.unlink(missing_ok=True)

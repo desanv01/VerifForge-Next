@@ -1,12 +1,13 @@
-"""Owned FIFO roles. Reuse the daily controller's PG identity, setup and exact stop checks."""
+"""Owned study roles. Reuse the daily controller's PG identity, setup and exact stop checks."""
 import json
 from pathlib import Path
 import secrets
 import time
 from urllib.request import build_opener, ProxyHandler
 
+from .profile import ARITHMETIC, FIFO
 from daily.runtime import Runtime, OP, OWNER, NoRedirect, choose_port
-from daily.support import HOME, ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
+from daily.support import ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
 
 ROLES = ("api", "worker", "simulator", "broker")
 USERS = {"api": "2:2", "worker": "1:1", "simulator": "1000:1000", "broker": "1000:1000"}
@@ -26,11 +27,15 @@ COUNT = """SELECT (SELECT count(*) FROM attempts WHERE execution_status IN ('que
                    (SELECT count(*) FROM evidence_exports WHERE status IN ('queued','running'))"""
 
 
-class FifoRuntime(Runtime):
-    def __init__(self, state):
+class StudyRuntime(Runtime):
+    def __init__(self, state, profile=FIFO):
         super().__init__(state)
-        self.prefix = "vf-fifo-" + self.owner
-        self.record = HOME / "FIFO" / "Registry" / (self.owner + ".json")
+        self.profile = profile
+        self.count = COUNT
+        if profile == ARITHMETIC:
+            self.count += " + (SELECT count(*) FROM repair_jobs WHERE status='active')"
+        self.prefix = f"vf-{profile.slug}-" + self.owner
+        self.record = profile.storage / "Registry" / (self.owner + ".json")
         self.control = self.record.parent / self.owner / "control"
         self.policy = self.record.parent / self.owner / "policy"
         self.artifacts = self.root / "artifacts"
@@ -41,7 +46,7 @@ class FifoRuntime(Runtime):
         require(digest((ROOT / "compose.daily.yaml").read_bytes()) == self.release["compose"]
                 and files(self.policy) == self.release["policy"], "Controller or PostgreSQL policy changed.")
         for path in (self.policy, self.control, self.artifacts):
-            require(local_path(path) == path and path.is_dir(), "Invalid FIFO workspace storage.")
+            require(local_path(path) == path and path.is_dir(), "Invalid study workspace storage.")
 
     def _image(self, role):
         return self.release[{"broker": "scheduler", "simulator": "simulator"}.get(role, "image")]
@@ -69,10 +74,10 @@ class FifoRuntime(Runtime):
                 and not host["Privileged"] and not host.get("CapAdd") and host["CapDrop"] == ["ALL"]
                 and host["NetworkMode"] == ("bridge" if role == "api" else "none")
                 and (host["PortBindings"] or {}) == ports and host["RestartPolicy"]["Name"] == "no"
-                and host["SecurityOpt"] == ["no-new-privileges:true"], "Unexpected FIFO role or exposure.")
-        commands = {"api": ["python", "-m", "veriforge.api.execution_workbench"],
-                    "worker": ["python", "-m", "veriforge.core.fifo_runtime"],
-                    "simulator": ["python", "-m", "veriforge.core.fifo_transport"], "broker": BROKER_COMMAND}
+                and host["SecurityOpt"] == ["no-new-privileges:true"], "Unexpected study role or exposure.")
+        commands = {"api": ["python", "-m", self.profile.api],
+                    "worker": ["python", "-m", self.profile.worker],
+                    "simulator": ["python", "-m", self.profile.simulator], "broker": BROKER_COMMAND}
         groups = {"api": ["70"], "worker": ["70", "1000"]}
         temp = {"/tmp": "rw,nosuid,nodev,mode=1777," + ("exec,size=512m" if role == "simulator" else "noexec,size=64m")}
         if role == "broker":
@@ -83,27 +88,27 @@ class FifoRuntime(Runtime):
                 and host["Memory"] == (2048 if role == "simulator" else 640) * 1024**2 and host["Init"]
                 and not host.get("Devices") and not host.get("DeviceRequests"), "Unexpected service command or limits.")
         if role != "broker":
-            require("VF_FIFO_RELEASE=" + self.release["simulator"] in conf["Env"], "Wrong FIFO release.")
+            require(self.profile.release_env + self.release["simulator"] in conf["Env"], "Wrong study release.")
         if role in ("api", "worker"):
-            require("VF_SESSION_SHA256=" + self.state["session_pin"] in conf["Env"], "Wrong FIFO generation.")
+            require("VF_SESSION_SHA256=" + self.state["session_pin"] in conf["Env"], "Wrong study generation.")
         mounts = {m["Destination"]: m for m in obj["Mounts"] if m["Type"] != "tmpfs"}
-        require(set(mounts) == {"/" + name for name in self._mounts(role)}, "Unexpected FIFO mount.")
+        require(set(mounts) == {"/" + name for name in self._mounts(role)}, "Unexpected study mount.")
         for name, writable in self._mounts(role).items():
             m = mounts["/" + name]
             expected = (m["Type"] == "bind" and _bind_matches(m["Source"], getattr(self, name))
                         if name in {"control", "artifacts"} else
                         m["Type"] == "volume" and m["Name"] == self.prefix + "-" + name)
-            require(expected and m["RW"] == writable, "FIFO role storage mismatch.")
+            require(expected and m["RW"] == writable, "Study role storage mismatch.")
         return obj
 
     def _channel(self, kind):
         name = self.vol(kind, create=True)
         self.unused(name)
-        self.helper("Prepare private FIFO socket", "0:0", [self._mount(kind, True),
+        self.helper("Prepare private study socket", "0:0", [self._mount(kind, True),
                     "/bin/sh", "-ec", f"chmod 0750 /{kind} && chown 1000:1000 /{kind}"], chown=True)
 
     def _start(self, role):
-        require(role in ROLES and self.service(role) is None, "FIFO service already exists.")
+        require(role in ROLES and self.service(role) is None, "Study service already exists.")
         op = secrets.token_hex(16)
         args = ["create", "--pull", "never", "--name", self.prefix + "-" + role, "--init",
                 "--label", OWNER + "=" + self.owner, "--label", OP + "=" + op,
@@ -115,7 +120,7 @@ class FifoRuntime(Runtime):
         for name, writable in self._mounts(role).items():
             args += self._mount(name, writable)
         if role != "broker":
-            args += ["-e", "VF_FIFO_RELEASE=" + self.release["simulator"]]
+            args += ["-e", self.profile.release_env + self.release["simulator"]]
         command = []
         if role == "broker":
             args += ["--tmpfs", "/data:rw,noexec,nosuid,nodev,size=16m,mode=1777", "--entrypoint", "valkey-server"]
@@ -126,23 +131,23 @@ class FifoRuntime(Runtime):
                      "-e", "VERIFORGE_ARTIFACT_ROOT=/artifacts", "-e", "VF_SESSION_SHA256=" + self.state["session_pin"]]
             if role == "worker":
                 args += ["--group-add", "1000"]
-                command = ["python", "-m", "veriforge.core.fifo_runtime"]
+                command = ["python", "-m", self.profile.worker]
             else:
                 args += ["-p", f"127.0.0.1:{self.state['port']}:8000"]
-                command = ["python", "-m", "veriforge.api.execution_workbench"]
+                command = ["python", "-m", self.profile.api]
         self.state["services"][role] = {"id": None, "operation": op}
         self.persist()
-        ident = cli(*args, self._image(role), *command, step="Prepare FIFO " + role)
+        ident = cli(*args, self._image(role), *command, step="Prepare study " + role)
         obj = self.service(role)
         require(obj and obj["Id"] == ident and obj["State"]["Status"] == "created", "Ambiguous role creation.")
-        cli("start", ident, step="Start FIFO " + role)
+        cli("start", ident, step="Start study " + role)
 
     def admin(self, operation):
         commands = {
             "seed": "from veriforge.core import catalog,database\nwith database.session_factory(database.make_engine()).begin() as s: catalog.seed_catalog(s)",
-            "revoke": "from veriforge.core.fifo_runtime import revoke; revoke()",
+            "revoke": f"from {self.profile.worker} import revoke; revoke()",
         }
-        self.helper("FIFO " + operation, "70:70", [
+        self.helper("Study " + operation, "70:70", [
             self._mount("socket", False) + ["-e", "VERIFORGE_DATABASE_URL=postgresql+psycopg://postgres@/veriforge?host=/socket"],
             "/opt/app-venv/bin/python", "-c", commands[operation]], app=True)
 
@@ -154,18 +159,18 @@ class FifoRuntime(Runtime):
                 with opener.open(endpoint + "/api/runtime/status", timeout=2) as response:
                     status = json.loads(response.read(8192))
                 require(status["workspace_id"] == self.owner and status["generation"] == self.state["generation"]
-                        and status["release_id"] == self.release["simulator"], "Wrong FIFO service.")
-                require(status["state"] in ("ready", "unpaired"), "Restart FIFO studies to obtain fresh access.")
+                        and status["release_id"] == self.release["simulator"], "Wrong study service.")
+                require(status["state"] in ("ready", "unpaired"), "Restart this workspace to obtain fresh access.")
                 return {"url": endpoint + "/", "state": status["state"], "workspace_id": self.owner,
                         "generation": self.state["generation"], "release": self.release["head"],
                         "compute": self.state["compute"]}
             except (OSError, ValueError):
                 if i + 1 < attempts:
                     time.sleep(.4)
-        raise Hold("FIFO Workbench unavailable. Stop and check the installed release.")
+        raise Hold("Study Workbench unavailable. Stop and check the installed release.")
 
     def open(self, compute=False):
-        require(self.state["phase"] == "ready", "Complete FIFO setup first.")
+        require(self.state["phase"] == "ready", "Complete study setup first.")
         self.verify_install(compute)
         if self.state["services"].get("api"):
             require(self.state["compute"] == compute, "Stop the current session before switching execution mode.")
@@ -174,7 +179,7 @@ class FifoRuntime(Runtime):
         self.ensure_db()
         self.seal()
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
-                       port=choose_port(self.state.get("port", 18005)), pairing_code=f"{secrets.randbelow(100000000):08d}",
+                       port=choose_port(self.state.get("port", self.profile.port)), pairing_code=f"{secrets.randbelow(100000000):08d}",
                        compute=compute, expires_at=int(time.time()) + 28740)
         path = self.control / "session.json"
         (self.control / "drain").unlink(missing_ok=True)
@@ -190,7 +195,7 @@ class FifoRuntime(Runtime):
             # A real worker publication must cross the same read-only API mount.
             for _ in range(60):
                 try:
-                    ready = read(self.artifacts / ".fifo-ready")
+                    ready = read(self.artifacts / f".{self.profile.slug}-ready")
                     if ready["generation"] == session["generation"] and all(
                             ready[key] for key in ("worker", "queue", "simulator", "export")):
                         break
@@ -198,22 +203,22 @@ class FifoRuntime(Runtime):
                     pass
                 time.sleep(.5)
             else:
-                raise Hold("FIFO worker or simulator unavailable. Use Stop, check Docker resources and retry.")
+                raise Hold("Study worker or simulator unavailable. Use Stop, check Docker resources and retry.")
         self._start("api")
         result = self.probe(45)
         if compute:
             require(cli("exec", self.state["services"]["api"]["id"], "python", "-c",
-                        "from veriforge.core.fifo_runtime import readiness; print(all(readiness().values()))")
+                        f"from {self.profile.worker} import readiness; print(all(readiness().values()))")
                     == "True", "API cannot read worker handoff. Check storage permissions.")
         return result
 
     def seal(self):
         self.sql(SEAL)
         require(self.sql("SELECT count(*) FROM pg_stat_activity WHERE usename IN ('vf_api','vf_worker')") == "0",
-                "FIFO writer still connected.")
-        if self.sql(COUNT) != "0":
+                "Study writer still connected.")
+        if self.sql(self.count) != "0":
             self.admin("revoke")
-        require(self.sql(COUNT) == "0", "Interrupted work still pending.")
+        require(self.sql(self.count) == "0", "Interrupted work still pending.")
 
     def drain(self):
         if self.state.get("compute") and self.state["services"].get("api"):
@@ -223,7 +228,7 @@ class FifoRuntime(Runtime):
             try:
                 require(self.service("db") and self.sql(
                     "BEGIN; SET LOCAL lock_timeout='5s'; SELECT pg_advisory_xact_lock(50505); "
-                    + COUNT + "; COMMIT;") == "0", "Work is active. Wait or select Cancel and stop.")
+                    + self.count + "; COMMIT;") == "0", "Work is active. Wait or select Cancel and stop.")
             except BaseException:
                 fence.unlink(missing_ok=True)
                 raise

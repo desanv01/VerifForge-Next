@@ -61,24 +61,24 @@ function reportResult(raw:unknown){
   if(['design_mismatch','property_failure'].includes(result.verdict)&&!result.failure)invalid()
   return result
 }
-function repairCase(raw:unknown,family:RepairFamily){
+function repairCase(raw:unknown,family:RepairFamily,runnerIds:boolean){
   const c=obj(raw),plan=obj(c.plan)
   one(plan.target,[family]);one(plan.adapter,[family==='arithmetic'?'rtl.arithmetic.v1':'rtl.axi_lite.v1'])
-  const attempt=nullable(c.attempt_id,identifier),result=nullable(c.result,v=>{const r=reportResult(v);if(r.attempt!==attempt)invalid();return r})
+  const attempt=nullable(c.attempt_id,identifier),result=nullable(c.result,v=>{const r=reportResult(v);if(!attempt||(runnerIds?!/^attempt-[0-9a-f]{32}$/.test(r.attempt):r.attempt!==attempt))invalid();return r})
   const row={id:identifier(c.case_id),ordinal:number(c.ordinal,101,1),role:one(c.role,['reproduce','witness','neighbor','regression','reduction']),label:text(c.label),fixture:identifier(plan.fixture_id),plan,checkedResult:nullable(c.result,obj),planHash:hash(c.plan_hash),campaign:identifier(c.campaign_id),experiment:identifier(c.experiment_id),attempt,state:one(c.status,['planned','queued','completed','cancelled','interrupted']),execution:one(c.execution_status,['not_run','queued','preparing','running','finalizing','completed','cancelled','interrupted','infrastructure_error']),verdict:nullable(c.design_verdict,verdict),resultHash:nullable(c.result_hash,hash),result,progress:boolean(c.accepted_progress)}
   if((c.execution_lease===null)!==(attempt===null)||row.state==='completed'&&(!result||!row.resultHash)||row.progress&&(row.role!=='reduction'||row.state!=='completed'))invalid()
   if(c.execution_lease!==null)identifier(c.execution_lease)
   if(result&&(result.verdict!==row.verdict||result.execution!==row.execution))invalid()
   return row
 }
-function cases(raw:unknown,family:RepairFamily,kind:'candidate'|'reduction'){
-  const rows=list(raw,v=>repairCase(v,family))
+function cases(raw:unknown,family:RepairFamily,kind:'candidate'|'reduction',runnerIds=false){
+  const rows=list(raw,v=>repairCase(v,family,runnerIds))
   if(!rows.length||rows[0].role!=='reproduce'||rows.some((r,i)=>r.ordinal!==i+1||i>0&&(kind==='candidate'?!['witness','neighbor','regression'].includes(r.role):r.role!=='reduction'))||new Set(rows.map(r=>r.id)).size!==rows.length)invalid()
   return rows
 }
-export function parseRepairStatus(raw:unknown,attemptId:string,family:RepairFamily,jobId?:string){
+export function parseRepairStatus(raw:unknown,attemptId:string,family:RepairFamily,jobId?:string,runnerIds=false){
   const o=obj(raw);if(o.original_attempt_id!==attemptId||jobId&&o.job_id!==jobId)invalid()
-  const kind=one(o.kind,['candidate','reduction']),rows=cases(o.cases,family,kind),limits=obj(o.limits)
+  const kind=one(o.kind,['candidate','reduction']),rows=cases(o.cases,family,kind,runnerIds),limits=obj(o.limits)
   const status={id:identifier(o.job_id),kind,state:one(o.execution_status,['active','completed','cancelled','interrupted','incomplete']),reason:nullable(o.reason,code),version:number(o.version),requestHash:hash(o.request_hash),policyHash:hash(o.policy_hash),original:attemptId,originalHash:hash(o.original_result_hash),candidate:nullable(o.candidate_fixture_id,identifier),suite:nullable(o.suite_hash,hash),provenance:provenance(o.provenance),active:nullable(o.active_case_id,identifier),best:nullable(o.best_case_id,identifier),deadline:date(o.deadline_at),cycles:number(o.reserved_cycles,1000000),bytes:number(o.reserved_artifact_bytes,1073741824),maximum:number(o.max_attempts,100,1),cleanup:one(o.cleanup_status,['not_started','worker_ownership_required','external_settlement_required','worker_finalized_external_cleanup_unverified']),cases:rows,reportReady:boolean(o.report_ready),reportHash:nullable(o.report_hash,hash),limits:{cases:number(limits.max_cases,101,3),cycles:number(limits.max_total_cycles,1000000,1),bytes:number(limits.max_reserved_artifact_bytes,1073741824,1024),seconds:number(limits.max_wall_seconds,3600,1)}}
   if(status.reportReady!==(status.reportHash!==null)||status.state==='active'&&status.reportReady||kind==='candidate'&&(!status.candidate||!status.suite)||kind==='reduction'&&(status.candidate||status.suite)||rows.length>status.limits.cases||status.active&&!rows.some(r=>r.id===status.active)||status.best&&!rows.some(r=>r.id===status.best&&r.progress))invalid()
   return status
@@ -99,14 +99,17 @@ export async function repairPost<T>(path:string,body:RepairRequest|undefined,key
   let length=0,raw='';const decoder=new TextDecoder('utf-8',{fatal:true})
   try{while(true){const {done,value}=await reader.read();if(done)break;length+=value.byteLength;if(length>4*1024*1024)invalid();raw+=decoder.decode(value,{stream:true})}raw+=decoder.decode();if(signal?.aborted)invalid();return parse(parseInspectionJson(raw))}finally{await reader.cancel().catch(()=>undefined);reader.releaseLock()}
 }
-export function parseRepairReport(raw:unknown,job:RepairStatus,family:RepairFamily){
+// The installed arithmetic service retains both the application's attempt ID
+// and the runner's ID. Nested evidence refers to the latter.
+export function parseRepairReport(raw:unknown,job:RepairStatus,family:RepairFamily,originalRunnerId?:string){
   const wrapper=obj(raw),r=obj(wrapper.report)
   if(!job.reportReady||hash(wrapper.sha256)!==job.reportHash||r.job_id!==job.id||r.original_attempt_id!==job.original||r.kind!==job.kind||r.execution_status!==job.state||r.request_hash!==job.requestHash||r.policy_hash!==job.policyHash||r.original_result_hash!==job.originalHash||r.candidate_fixture_id!==job.candidate||r.suite_hash!==job.suite||r.physical_cleanup_verified!==false||r.operational_acceptance!==false)invalid()
   one(r.schema_version,['repair.report.v1']);const origin=provenance(r.provenance);if(!same(origin,job.provenance))invalid()
-  const rows=cases(r.cases,family,job.kind);if(rows.length!==job.cases.length||rows.some((c,i)=>!sameRecord(c,job.cases[i])))invalid()
+  const rows=cases(r.cases,family,job.kind,!!originalRunnerId);if(rows.length!==job.cases.length||rows.some((c,i)=>!sameRecord(c,job.cases[i])))invalid()
+  const originalEvidence=originalRunnerId??job.original
   const original=identity(r.original_identity)
   const originalPlan=reportPlan(r.original_plan,family),originalResult=reportResult(r.original_result)
-  if(originalResult.attempt!==job.original||!same(originalResult.identity,original)||originalPlan.fixture!==rows[0].fixture||!['design_mismatch','property_failure'].includes(originalResult.verdict))invalid()
+  if(originalResult.attempt!==originalEvidence||!same(originalResult.identity,original)||originalPlan.fixture!==rows[0].fixture||!['design_mismatch','property_failure'].includes(originalResult.verdict))invalid()
   let candidate=null as null|{status:string;neighbors:number;regressions:number;reviewHash:string|null;sourceDiff:string|null;configurationDiff:string|null;checker:string;contract:string;sources:null|{original:ReturnType<typeof reviewedSource>;candidate:ReturnType<typeof reviewedSource>;bytesChanged:boolean;configurationChanged:boolean}}
   function reviewedSource(raw:unknown){const s=obj(raw);return {fixture:identifier(s.fixture_id),fileHash:hash(s.file_sha256),identityHash:hash(s.source_identity_sha256),bytes:number(s.size_bytes,1048576),variant:number(s.curated_variant)}}
   if(job.kind==='candidate'&&r.family_candidate_report!==undefined){
@@ -114,7 +117,7 @@ export function parseRepairReport(raw:unknown,job:RepairStatus,family:RepairFami
     one(f.schema_version,['family.candidate-report.v1']);if(hash(f.suite_sha256)!==job.suite||v.candidate_fixture_id!==job.candidate||!same(provenance(v.provenance),origin))invalid()
     const checker=hash(suite.checker_sha256),contract=hash(suite.contract_sha256);if(checker!==original.checker||contract!==original.contract)invalid()
     const review=nullable(v.source_review,obj),reviewHash=nullable(v.source_review_sha256,hash)
-    if(review){if(review.original_attempt_id!==job.original||hash(review.checker_sha256)!==checker||hash(review.contract_sha256)!==contract||!same(provenance(review.provenance),origin)||v.source_review_status!=='available'||!reviewHash)invalid()}
+    if(review){if(review.original_attempt_id!==originalEvidence||hash(review.checker_sha256)!==checker||hash(review.contract_sha256)!==contract||!same(provenance(review.provenance),origin)||v.source_review_status!=='available'||!reviewHash)invalid()}
     const diff=(v:unknown)=>{if(typeof v!=='string'||v.length>4194304)invalid();return v.length<=65536?v:null}
     const sources=review?{original:reviewedSource(review.original_source),candidate:reviewedSource(review.candidate_source),bytesChanged:boolean(review.source_bytes_changed),configurationChanged:boolean(review.configuration_changed)}:null
     if(sources&&(sources.original.fixture!==originalPlan.fixture||sources.candidate.fixture!==job.candidate||sources.original.identityHash!==original.source||sources.candidate.identityHash!==rows.find(c=>c.role==='witness')?.result?.identity.source||sources.bytesChanged!==(sources.original.fileHash!==sources.candidate.fileHash)||sources.configurationChanged!==(sources.original.fixture!==sources.candidate.fixture||sources.original.variant!==sources.candidate.variant)||!sources.bytesChanged&&sources.original.bytes!==sources.candidate.bytes))invalid()
@@ -124,8 +127,8 @@ export function parseRepairReport(raw:unknown,job:RepairStatus,family:RepairFami
       const children=rows.slice(1),witness=children.filter(c=>c.role==='witness'),neighbors=children.filter(c=>c.role==='neighbor'),regressions=children.filter(c=>c.role==='regression')
       const suiteCases=list(suite.cases,obj),experiments=list(v.candidate_experiments,obj)
       if(witness.length!==1||children[0]!==witness[0]||!neighbors.length||!regressions.length||neighbors.length!==candidate.neighbors||regressions.length!==candidate.regressions||suiteCases.length!==children.length||experiments.length!==children.length||children.some((c,i)=>suiteCases[i].role!==c.role||suiteCases[i].label!==c.label||experiments[i].fixture_id!==job.candidate||c.fixture!==job.candidate||!c.attempt||!c.result||!c.resultHash))invalid()
-      if(obj(v.original_result).attempt_id!==job.original||obj(v.original_replay).attempt_id!==rows[0].attempt||obj(v.witness).attempt_id!==witness[0].attempt||review&&review.candidate_attempt_id!==witness[0].attempt)invalid()
-      for(const [values,expected] of [[v.neighbors,neighbors],[v.regressions,regressions]] as const){const results=list(values,obj);if(results.length!==expected.length||results.some((r,i)=>r.attempt_id!==expected[i].attempt))invalid()}
+      if(obj(v.original_result).attempt_id!==originalEvidence||obj(v.original_replay).attempt_id!==rows[0].result?.attempt||obj(v.witness).attempt_id!==witness[0].result?.attempt||review&&review.candidate_attempt_id!==witness[0].result?.attempt)invalid()
+      for(const [values,expected] of [[v.neighbors,neighbors],[v.regressions,regressions]] as const){const results=list(values,obj);if(results.length!==expected.length||results.some((r,i)=>r.attempt_id!==expected[i].result?.attempt))invalid()}
     }
   }
   if(job.kind==='candidate'){one(r.claim,['validation_under_exact_recorded_checks']);if(job.state==='completed'&&['validated_under_checks','failed_under_checks'].includes(job.reason??'')&&candidate?.status!==job.reason)invalid()}

@@ -22,14 +22,14 @@ _MIME = {".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml",
          ".woff2": "font/woff2", ".png": "image/png"}
 
 
-def _web(root, launch, release):
+def _web(root, launch, release, profile="fifo"):
     root = Path(root)
-    meta = {"profile": "fifo", "workspace": launch["workspace_id"],
+    meta = {"profile": profile, "workspace": launch["workspace_id"],
             "generation": launch["generation"], "release": release}
     tags = "".join(f'<meta name="veriforge-{k}" content="{html.escape(v)}">' for k, v in meta.items())
     index = _read(root / "index.html", 1 << 20)
     if index.count(b"<head>") != 1 or (root / "assets").is_symlink():
-        raise RuntimeError("Invalid FIFO Workbench build")
+        raise RuntimeError("Invalid Workbench build")
     page = (index.replace(b"<head>", b"<head>" + tags.encode()), "text/html")
     web = {"/": page, "/index.html": page}
     for asset in (root / "assets").iterdir():
@@ -61,13 +61,19 @@ async def _body(request):
 class Access:
     """One launch, one active pairing. Credential rotation invalidates older in-flight requests."""
 
+    profile, runtime, execution = "fifo", fifo_runtime, fifo
+    label = "FIFO studies"
+
+    def accepts_body(self, path):
+        return path in {"/api/campaigns", "/api/campaigns/preview"}
+
     def __init__(self, engine, web_root):
         self.engine = engine
-        self.launch = s = fifo_runtime.current().copy()
+        self.launch = s = self.runtime.current().copy()
         self.host = f"127.0.0.1:{s['port']}"
-        self.cookie = f"vf_fifo_{s['port']}"
-        self.release = fifo.release_id()
-        self.web = _web(web_root, s, self.release)
+        self.cookie = f"vf_{self.profile}_{s['port']}"
+        self.release = self.execution.release_id()
+        self.web = _web(web_root, s, self.release, self.profile)
         self.deadline = time.monotonic() + s["expires_at"] - time.time()
         self.proofs = self.closed = None
         self.failures = 0
@@ -77,7 +83,7 @@ class Access:
             try:
                 if time.time() >= self.launch["expires_at"] or time.monotonic() >= self.deadline:
                     self.closed = "expired"
-                elif fifo_runtime.current() != self.launch or fifo.release_id() != self.release:
+                elif self.runtime.current() != self.launch or self.execution.release_id() != self.release:
                     self.closed = "withdrawn"
             except (RuntimeError, ValueError, OSError):
                 self.closed = "withdrawn"
@@ -94,10 +100,10 @@ class Access:
 
     def capabilities(self):
         caps = dict(data="ready", queue="disabled", simulation="disabled", export="disabled")
-        if not fifo.active(self.launch):
-            return caps, "Open FIFO studies with execution enabled to run or export."
+        if not self.execution.active(self.launch):
+            return caps, f"Open {self.label} with execution enabled to run or export."
         try:
-            ready = fifo_runtime.readiness()
+            ready = self.runtime.readiness()
         except Exception:
             ready = {}
         for key, probe in (("queue", "queue"), ("simulation", "simulator"), ("export", "export")):
@@ -171,7 +177,7 @@ class Access:
                 payload = await _body(request)
             except (ValueError, RecursionError):
                 return _failure(400, "Invalid or oversized input")
-            if not pair and path not in {"/api/campaigns", "/api/campaigns/preview"}:
+            if not pair and not self.accepts_body(path):
                 if isinstance(payload, dict) and payload:
                     return _failure(400)
             request.state.payload = payload

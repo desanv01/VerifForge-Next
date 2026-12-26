@@ -34,6 +34,10 @@ def register(root, engine_id, packet=None, snapshot=None):
             "Create requires a new, empty directory. Use Open for existing records.")
     require(not root.is_relative_to(ROOT) and not root.is_relative_to(HOME / "Registry")
             and not root.is_relative_to(HOME / "Backups"), "Choose a personal workspace outside this checkout.")
+    require(not any(root.is_relative_to(HOME / profile) for profile in ("Arithmetic", "FIFO", "BackupRegistry"))
+            and not any((parent / name).exists() for parent in root.parents
+                        for name in ("workspace.json", "arithmetic.json", "fifo.json")),
+            "Use a separate folder outside all workspaces and controller storage.")
     release = read(HOME / "installed.json")
     require(release["engine"] == engine_id, "Installed on a different engine. Check Docker Desktop.")
     backup = None

@@ -3,7 +3,9 @@ import { checkCampaign, checkPreview, checkSummary, digest, requireMatch, validI
 import type { BlobRef, Campaign, Comparison, Events, Preview, Project, Scope, Summary } from './model'
 
 const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="veriforge-' + name + '"]')?.content
-const proofKey = () => 'veriforge.fifo.' + JSON.stringify([meta('workspace'),meta('generation')])
+const arithmetic = () => meta('profile') === 'arithmetic'
+const proofKey = () => 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
+const preferenceKey = (key:string) => (arithmetic() ? 'vf.arithmetic.1.' + meta('release') + '.' : 'vf.fifo.1.') + meta('workspace') + '.' + key
 let memory: { key: string; value: string } | undefined
 function proof() {
   if (memory?.key === proofKey()) return memory.value
@@ -12,13 +14,13 @@ function proof() {
 
 export function preference<T>(key: string, fallback: T, valid: (value: T) => boolean): T {
   try {
-    const value = JSON.parse(localStorage.getItem('vf.fifo.1.' + meta('workspace') + '.' + key) ?? 'null')
+    const value = JSON.parse(localStorage.getItem(preferenceKey(key)) ?? 'null')
     if (value !== null && valid(value)) return value
   } catch { /* A stored view has no authority over an execution request. */ }
   return fallback
 }
 export function remember(key: string, value: unknown) {
-  try { localStorage.setItem('vf.fifo.1.' + meta('workspace') + '.' + key, JSON.stringify(value)) } catch { /* Optional. */ }
+  try { localStorage.setItem(preferenceKey(key), JSON.stringify(value)) } catch { /* Optional. */ }
 }
 
 export async function sha256(data: ArrayBuffer) {
@@ -29,11 +31,14 @@ export class RequestError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
 
-type Options = { body?: object; key?: string; signal?: AbortSignal }
+type Options = { body?: object; key?: string; signal?: AbortSignal; confirmation?: string; expectedStatus?: number }
 async function request(path: string, session: AbortSignal, csrf?: string, options: Options = {}) {
   const { body, key } = options
   const zip = body instanceof Blob
-  const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(zip ? 30000 : 15000)])
+  // Verification can re-open seven evidence sets on a Windows bind mount.
+  // This only bounds the HTTP wait. The native and job clocks are independent.
+  const evidence = arithmetic() && /^\/(attempts|campaigns|repairs|exports)\//.test(path)
+  const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(evidence ? 120000 : zip ? 30000 : 15000)])
   const tab = proof()
   const headers: Record<string,string> = {}
   if (tab && path !== '/runtime/pair') headers['X-VF-Tab'] = tab
@@ -41,6 +46,7 @@ async function request(path: string, session: AbortSignal, csrf?: string, option
     headers['Content-Type'] = zip ? 'application/zip' : 'application/json'
     if (csrf) headers['X-CSRF-Token'] = csrf
     if (key) headers['Idempotency-Key'] = key
+    if (options.confirmation) headers['X-VF-Confirmation'] = options.confirmation
   }
   const response = await fetch('/api' + path, {
     method: body ? 'POST' : 'GET', body: zip ? body : body && JSON.stringify(body), headers,
@@ -56,6 +62,7 @@ async function request(path: string, session: AbortSignal, csrf?: string, option
     await response.body?.cancel()
     throw new RequestError(response.status, message)
   }
+  if (options.expectedStatus) requireMatch(response.status === options.expectedStatus)
   return response
 }
 
@@ -74,7 +81,7 @@ export async function connect(signal: AbortSignal, code?: string) {
   const { tab_proof, ...s } = raw
   if (!s.workspace_id || s.workspace_id !== meta('workspace') || !s.generation || s.generation !== meta('generation') ||
       !s.release_id || s.release_id !== meta('release')) {
-    throw new Error('Workspace or release changed. Reopen FIFO studies from the Windows launcher.')
+    throw new Error('Workspace or release changed. Reopen ' + (arithmetic() ? 'Arithmetic' : 'FIFO') + ' studies from the Windows launcher.')
   }
   if (s.state === 'ready') {
     requireMatch(s.paired && s.csrf_token && s.expires_at * 1000 > Date.now() && s.capabilities?.data === 'ready')
@@ -89,7 +96,7 @@ export async function connect(signal: AbortSignal, code?: string) {
 }
 
 export class Client {
-  constructor(private session: Scope, public signal: AbortSignal, private block: () => void) {}
+  constructor(private session: Scope, public signal: AbortSignal, private block: () => void, private disconnect?: () => void) {}
 
   private async fetch(path: string, options: Options) {
     this.signal.throwIfAborted()
@@ -101,6 +108,7 @@ export class Client {
       return await request(path, this.signal, this.session.csrf_token, options)
     } catch (e) {
       if (e instanceof RequestError && [401,403].includes(e.status)) this.block()
+      if (e instanceof TypeError && !options.signal?.aborted) this.disconnect?.()
       throw e
     }
   }
@@ -114,16 +122,23 @@ export class Client {
 
   // Retry only on another deliberate action. Keep the operation key if the
   // acknowledgement was lost. A subsequent confirmed action gets a fresh key.
-  async submit<T>(path: string, body: object, validate: (value: T) => void) {
-    const hash = await sha256(new TextEncoder().encode(JSON.stringify([path,body])).buffer)
-    const keyName = 'vf.request.' + this.session.workspace_id + '.' + hash
+  async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string,
+                  recoverTimeout?: () => Promise<T>) {
+    const hash = await sha256(new TextEncoder().encode(JSON.stringify(confirmation ? [path,body,confirmation] : [path,body])).buffer)
+    const keyName = (arithmetic() ? 'vf.arithmetic.request.' : 'vf.request.') + this.session.workspace_id + '.' + hash
     let key = pending.get(keyName)
     try { key ??= sessionStorage.getItem(keyName) ?? undefined } catch { /* Optional. */ }
     if (!key || !/^[0-9a-f-]{36}$/.test(key)) key = crypto.randomUUID()
     pending.set(keyName,key)
     try { sessionStorage.setItem(keyName,key) } catch { /* Memory fallback. */ }
-    const value = await this.read<T>(path, { body, key })
-    validate(value)
+    let value: T
+    try {
+      value = await this.read<T>(path, { body, key, confirmation, expectedStatus:confirmation ? 202 : undefined })
+    } catch (error) {
+      if (this.signal.aborted || !recoverTimeout || !(error instanceof Error) || error.name !== 'TimeoutError') throw error
+      value = await recoverTimeout()
+    }
+    await validate(value)
     pending.delete(keyName)
     try { sessionStorage.removeItem(keyName) } catch { /* Memory fallback. */ }
     return value

@@ -1,0 +1,28 @@
+# Arithmetic-only simulator entry point. The existing runner uses the RTL process helpers.
+ARG BASE
+FROM ${BASE} AS runtime-objects
+USER 0:0
+# Build only the generic Verilator 5.042 trace/VPI support. No RTL, generated
+# model, cocotb test or stimulus enters this layer. Keep the ABI flags aligned
+# with verilated.mk for the non-timing, single-threaded VCD configuration.
+WORKDIR /opt/vf-arithmetic-runtime
+RUN set -eu; inc=/usr/local/share/verilator/include; \
+    for part in verilated verilated_dpi verilated_vpi verilated_vcd_c verilated_threads; do \
+      g++ -O0 -I"$inc" -I"$inc/vltstd" -DVERILATOR=1 -DVM_COVERAGE=0 -DVM_SC=0 \
+          -DVM_TIMING=0 -DVM_TRACE=1 -DVM_TRACE_FST=0 -DVM_TRACE_VCD=1 -DVM_TRACE_SAIF=0 \
+          -faligned-new -fcf-protection=none -c "$inc/$part.cpp" -o "$part.o"; \
+    done; sha256sum *.o > SHA256SUMS
+
+FROM ${BASE}
+COPY --from=runtime-objects /opt/vf-arithmetic-runtime/ /opt/vf-arithmetic-runtime/
+WORKDIR /app
+ENV PATH="/opt/app-venv/bin:${PATH}" PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY src/veriforge/__init__.py src/veriforge/
+COPY src/veriforge/contracts src/veriforge/contracts
+COPY src/veriforge/rtl src/veriforge/rtl
+COPY src/veriforge/arithmetic src/veriforge/arithmetic
+COPY src/veriforge/core/__init__.py src/veriforge/core/arithmetic_transport.py src/veriforge/core/arithmetic_profile.py src/veriforge/core/
+COPY targets/arithmetic targets/arithmetic
+ENTRYPOINT []
+USER 1000:1000
+CMD ["python", "-m", "veriforge.core.arithmetic_transport"]
