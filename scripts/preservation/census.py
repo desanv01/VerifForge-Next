@@ -162,9 +162,12 @@ class EvidenceMismatch(ValueError):
     """Observed catalog or history differs from the admitted witness."""
 
 
-def _require(condition, message):
+def require_match(condition, message):
     if not condition:
         raise EvidenceMismatch(message)
+
+
+_require = require_match
 
 
 def _database(db):

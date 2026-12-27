@@ -48,7 +48,7 @@
 .pv details[open] { padding-bottom: 12px; }
 .pv details p { margin-bottom: 8px; }
 .pv details h3 { font-size: 14px; margin: 12px 0 6px; }
-.pv .pv-copy { display: flex; align-items: start; gap: 8px; }
+.pv .pv-copy { position: relative; display: flex; align-items: start; gap: 8px; }
 .pv-copy code { flex: 1; }
 .pv .pv-copy button { flex: none; padding: 3px 6px; min-height: 28px; max-width: 80px; font-size: 12px; color: var(--accent); }
 .pv-content { min-height: 58vh; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }

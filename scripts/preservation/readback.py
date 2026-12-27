@@ -4,7 +4,7 @@ import json
 import zipfile
 
 from .capture import commit, encoded, sha
-from .engine import require
+from .census import require_match as require
 
 # Read native bytes, not row fingerprints from the comparison engine. An inner
 # join alone could hide orphans, so the census also pins every relation and key.

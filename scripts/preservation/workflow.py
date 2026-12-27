@@ -10,7 +10,7 @@ import zipfile
 
 from . import adopt, capture, census, compare, fixtures, readback
 from .capture import commit, encoded, metadata, sha
-from .engine import Engine, migration_input, require
+from .engine import Engine, require
 from .journal import read_file
 
 GIB = 1024**3
@@ -143,7 +143,7 @@ class Workflow:
             self.summary["B catalog SHA-256"]=census.MIGRATED_15
         else:
             snapshot = census.census(db.sql)
-        require(snapshot["revision"] == expected_revision,"Unexpected revision")
+        census.require_match(snapshot["revision"] == expected_revision,"Unexpected revision")
         fixtures.validate(snapshot,start=self.revision)
         witness = readback.independent(db.sql,self.art)
         self.check(copy+" associations",6,witness["distinct_keys"])
@@ -188,6 +188,12 @@ class Workflow:
             "Archive entries":str(count),"Engine":"PostgreSQL 16.13"})
 
     def sealed(self):
+        try:
+            return self._sealed_bytes()
+        except (ValueError,FileNotFoundError) as error:
+            raise census.EvidenceMismatch("Missing or changed sealed capture") from error
+
+    def _sealed_bytes(self):
         for name,pin in (("capture-receipt",self.receipt),("manifest",self.manifest),
                          ("clean-boundary",self.boundary)):
             require(sha(read_file(self.private/(name+".json"),4*1024**2))==pin,"Receipt changed")
@@ -264,23 +270,23 @@ class Workflow:
         registration = self.save("backup-registration",dict(pin=key))
         self.backup_registration,self.backup_index = registration,key
         self.mark("Rechecking backup and restoring a fresh logical cluster C")
-        require(sha(read_file(backup/"index.json",4096))==key
+        census.require_match(sha(read_file(backup/"index.json",4096))==key
                 and sha(read_file(self.private/"backup-registration.json",4096))==registration,"Registration mismatch")
         backup_dump = read_file(backup/"database.dump",16*1024**2)
         archive = read_file(backup/"members.zip",16*1024**2)
-        require(sha(backup_dump)==index["database"] and sha(archive)==index["files"],"Backup mismatch")
+        census.require_match(sha(backup_dump)==index["database"] and sha(archive)==index["files"],"Backup mismatch")
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
             copied = {name:z.read(name) for name in z.namelist()}
-            require(copied==self.art and len(z.namelist())==len(copied),"Backup members")
+            census.require_match(copied==self.art and len(z.namelist())==len(copied),"Backup members")
         capture.write_files(e,"c",copied)
         with e.database("c",fresh=True) as db:
-            require(db.sql("SELECT system_identifier::text FROM pg_control_system()")!=after["database"]["cluster"],
+            census.require_match(db.sql("SELECT system_identifier::text FROM pg_control_system()")!=after["database"]["cluster"],
                     "Reused logical cluster")
-            require(db.sql("SELECT count(*) FROM pg_tables WHERE schemaname='public'")=="0","Occupied restore")
+            census.require_match(db.sql("SELECT count(*) FROM pg_tables WHERE schemaname='public'")=="0","Occupied restore")
             e.call("exec","-i",db.cid,"pg_restore","--schema=public","--single-transaction","--exit-on-error","--no-owner",
                    "--no-privileges","-U","postgres","-d","veriforge",data=backup_dump,timeout=120)
             restored = self.observe(db,"c","15")
-            require(restored["database"]["cluster"] != after["database"]["cluster"],"Reused logical cluster")
+            census.require_match(restored["database"]["cluster"] != after["database"]["cluster"],"Reused logical cluster")
             self.check("Fresh C rows and schema",digest(logical(after)),digest(logical(restored)))
         self.mark("Verifying C files and unchanged rollback copy A")
         raw,_,_ = capture.observe(e,"c",restored["database"]["cluster"],self.art)
@@ -294,10 +300,10 @@ class Workflow:
     def verify_backup(self):
         backup = self.private/"backup"
         raw = read_file(backup/"index.json",4096)
-        require(sha(read_file(self.private/"backup-registration.json",4096))==self.backup_registration
+        census.require_match(sha(read_file(self.private/"backup-registration.json",4096))==self.backup_registration
                 and sha(raw)==self.backup_index,"Backup registration changed")
         index = json.loads(raw)
-        require(sha(read_file(backup/"database.dump",16*1024**2))==index["database"]
+        census.require_match(sha(read_file(backup/"database.dump",16*1024**2))==index["database"]
                 and sha(read_file(backup/"members.zip",16*1024**2))==index["files"],
                 "Backup contents changed")
 
@@ -337,10 +343,7 @@ class Workflow:
         self.save(stage+"-started",dict(pin=self.tip,resources=resources,started=now()))
         try:
             if self.done:
-                try:
-                    self.sealed()
-                except (ValueError,FileNotFoundError) as error:
-                    raise census.EvidenceMismatch("Missing or changed sealed capture") from error
+                self.sealed()
             return self.apply(stage,t)
         except census.EvidenceMismatch as exc:
             if not self.checks or self.checks[-1]["match"]:

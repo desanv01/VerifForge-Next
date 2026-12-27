@@ -17,6 +17,24 @@ Pair only at the printed loopback address. Keep the console open and keep its sh
 
 Enter `stop` in the console to close the session. Reopen read-only by run ID. After a disconnect check the recorded result before doing anything else. Stop on uncertain termination, unexpected mounts, insufficient space, unknown revisions or a failed comparison. Keep all affected resources for inspection. Start a separate run only after reconciling outstanding work. Never remove another workspace, reuse a partially restored target or run broad Docker cleanup.
 
+### Console commands
+
+From the successor checkout, use the launcher or equivalent commands below. The current workstation uses the reviewed PostgreSQL 16.13 Alpine image and the existing local daily dependency image. The exact local image IDs are fixed in `scripts/preservation/engine.py`. A missing image blocks rehearsal. The separate Linux acceptance workflow builds its client independently and checks the same Python package versions.
+
+```powershell
+py -3 -I -B scripts/veriforge.py preservation-install
+py -3 -I -B scripts/veriforge.py preservation-new --revision 13
+py -3 -I -B scripts/veriforge.py preservation-history --run-id <full-run-id>
+```
+
+Choose 14 or 15 in place of 13 for a different starting state. History opens the original installed release for that run. A stopped run is read-only. A fresh rehearsal never resumes a previous write. Keep the entire private `%LOCALAPPDATA%\VerifForgeNext\Preservation` tree and its labeled volumes together. An incomplete operation, lost acknowledgment or missing registration needs local reconciliation. Do not authorize a second migration to find out whether the first committed.
+
+### Reading the checks
+
+Compare the run ID, preview SHA-256, source and destination against the console before each approval. A committed migration and a failed readback can coexist. Check the submission and return receipts before interpreting any later failure. A missing or different retained member blocks publication. The ordinary history route exposes two linked synthetic versions, seven scoped files including an original synthetic export, and two report files. The physical archive and database dumps remain private.
+
+Only two additional exact revision 15 catalog fingerprints are admitted. On upgraded B, revoking the transaction-scoped writer leaves the same owner-only privileges explicit on 27 tables. On logical C, PostgreSQL prints thirteen literal array casts on individual values. These dedicated checks run before comparison with the canonical schema. A source or verification copy cannot use either alternate pin. The historical profiles have no authorized admission route here.
+
 ## Scope of assurance
 
 The local operator and Docker administrator are trusted. Work on an exclusive engine without competing administrators or automation. Ownership checks, a controller lease, fresh storage, private socket connections, read-only source mounts, clean shutdown, independently derived expected values and repeated fingerprints protect this disposable route. They cannot certify continuous custody on an unobserved original host. The browser has no SQL, shell, path selection, upload or job endpoint. No model, broker, engineering queue or repair worker participates.

@@ -8,6 +8,7 @@ import re
 import tarfile
 
 from .engine import DATA, require
+from .census import require_match
 from .journal import read_file, encoded, unique
 
 LIMIT = 160 * 1024**2
@@ -121,16 +122,16 @@ def observe(e, copy, cluster: str, expected):
     require(re.fullmatch("[0-9]{16,20}",cluster), "Invalid cluster")
     raw = run(e, copy, COLD, args=(cluster,))
     rows, artifacts = inventory(raw)
-    require(artifacts == expected, "Artifact membership differs")
+    require_match(artifacts == expected, "Artifact membership differs")
     return raw, sha(encoded(rows)), len(rows)
 
 
 def restore(e, copy, raw, pin, cluster, expected):
     require(copy in {"a","b"}, "Illegal physical target")
     rows, artifacts = inventory(raw)
-    require(artifacts==expected and sha(encoded(rows))==pin, "Untrusted clone")
+    require_match(artifacts==expected and sha(encoded(rows))==pin, "Untrusted clone")
     e.create(copy+"-db")
     e.create(copy+"-files")
     run(e,copy,CLEAR+"\ntar xf -",write=True,data=raw)
     _, actual, _ = observe(e,copy,cluster,expected)
-    require(actual==pin,"Restored physical bytes differ")
+    require_match(actual==pin,"Restored physical bytes differ")

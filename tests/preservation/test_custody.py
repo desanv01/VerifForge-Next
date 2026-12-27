@@ -446,6 +446,18 @@ def test_migration_acknowledgement_survives_later_failures(rehearsal, monkeypatc
     assert "adopted" not in flow.snapshots and not (flow.private / "migration.json").exists()
 
 
+def test_observed_wrong_membership_is_a_mismatch(monkeypatch):
+    monkeypatch.setattr(capture, "run", lambda *a, **k: b"synthetic")
+    monkeypatch.setattr(capture, "inventory", lambda raw: ({}, {"unexpected": b"extra"}))
+    with pytest.raises(census.EvidenceMismatch):
+        capture.observe(None, "a", CLUSTER, fixtures.artifacts())
+    def offline(*args, **kwargs):
+        raise RuntimeError("engine unavailable")
+    monkeypatch.setattr(capture, "run", offline)
+    with pytest.raises(RuntimeError, match="engine unavailable"):
+        capture.observe(None, "a", CLUSTER, fixtures.artifacts())
+
+
 def test_logical_copy_may_only_change_cluster_and_oid():
     original = snapshot("14", "15")
     observed = snapshot("14", "15")
