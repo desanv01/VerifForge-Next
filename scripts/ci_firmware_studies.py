@@ -73,6 +73,12 @@ def check_output(out, image):
               and env["case"] == name and env["attempt_id"] == row["attempt_id"] and env["job_id"] == jobs[index]
               and env["artifacts"] == {n: digest(root / n) for n in members(name) - {"study-environment.json"}},
               "Firmware environment binding")
+        check(row["study_environment_hash"] == digest(root / "study-environment.json")
+              and row["program_hashes"] == {n: digest(root / n) for n in PROGRAM},
+              "Summary differs from archived firmware bytes")
+        if name == "candidate":
+            check(all((root / n).read_bytes() == (out / "control" / n).read_bytes()
+                      for n in (*PROGRAM, "observation.json", "cycles.json")), "Control and correction differ")
         trace = root / "observation.json"
         raw = json.loads(trace.read_bytes())
         check(digest(trace) == row["observation_sha256"] == (
