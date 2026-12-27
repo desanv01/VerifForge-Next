@@ -141,6 +141,17 @@ class Controller:
         self.preview = grant, until
         return {**grant, "digest": digest(grant)}
 
+    def refresh_hold(self):
+        # Only idle writers can re-sample. A running worker owns the broker pipe.
+        if (not self.writer or self.log.active or self.preview or self.stop_reason
+                or not self.log.next_stage or self.info["ready"]):
+            return
+        prior = self.info
+        self.info = snapshot(self.availability)
+        if any(prior[k] != self.info[k] for k in ("source", "destination", "pin")):
+            self.revoke()
+            raise Refusal(401, "Inventory changed. Pair again and review the new inventory.")
+
     def recheck(self):
         prior = self.info
         self.info = snapshot(self.availability)
@@ -385,6 +396,7 @@ class Handler(BaseHTTPRequestHandler):
             if body is not None:
                 return 200, encoded(c.post(path, body))
             if path == "/state":
+                c.refresh_hold()
                 return 200, encoded(c.state())
             match = re.fullmatch(r"(?:/versions/([a-zA-Z0-9_-]{1,128}))?/downloads/([a-zA-Z0-9_-]{1,128})", path)
             guard(match, 404, "Unavailable.")

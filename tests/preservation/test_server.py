@@ -107,7 +107,7 @@ class Rehearsal:
             conn.close()
 
     def pair(self):
-        code = self.events[-1].split(" ")[1]
+        code = next(s.split()[1] for s in reversed(self.events) if s.startswith("Pair "))
         session = self.request("/pair", {"code": code})
         self.auth = {"Authorization": "Bearer " + session["token"], "X-CSRF": session["csrf"]}
         return session
@@ -124,6 +124,33 @@ class Rehearsal:
         self.c.worker.join(timeout=3)
         assert not self.c.worker.is_alive()
         return self.request("/state")
+
+
+def test_refresh_after_capacity_hold_never_retries_or_grants(app):
+    app.pair()
+    body = app.preview()
+    app.inputs.update(ready=False, reason="Low capacity")
+    app.request("/approve", body, status=401)
+    assert not app.pair()["state"]["availability"]["ready"]
+    assert not app.request("/state")["availability"]["ready"]
+    app.inputs.update(ready=True, reason="")
+    state = app.request("/state")
+    assert state["availability"]["ready"] and not state["operations"]
+    app.request("/approve", body, status=409)
+    assert app.preview()["operationId"] != body["operationId"]
+    assert not app.calls
+
+
+@pytest.mark.parametrize("field", ["pin", "source", "destination"])
+def test_refresh_hold_invalidates_changed_inventory(app, field):
+    app.pair()
+    app.inputs.update(ready=False, reason="Low capacity")
+    app.request("/preview", dict(stage="capture", generation=app.request("/state")["generation"]), status=401)
+    assert not app.pair()["state"]["availability"]["ready"]
+    app.inputs.update(ready=True, reason="", **{field: "b" * 64})
+    app.request("/state", status=401)
+    app.request("/state", status=401)
+    assert not app.calls and not app.c.preview
 
 
 @pytest.fixture
