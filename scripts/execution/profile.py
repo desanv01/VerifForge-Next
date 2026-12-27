@@ -51,7 +51,9 @@ GUIDED = Profile("guided", "Guided FIFO", ROOT / "infra/app/guided",
                  "veriforge.api.guided_workbench", 18008)
 RISCV = Profile("riscv", "RISC-V", ROOT / "infra/app/riscv",
                 "veriforge.api.riscv_workbench", 18009)
-PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED, RISCV)
+FIRMWARE = Profile("firmware", "Firmware MMIO", ROOT / "infra/app/firmware",
+                   "veriforge.api.firmware_workbench", 18010)
+PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED, RISCV, FIRMWARE)
 MARKERS = ("workspace.json", *(p.slug + ".json" for p in PROFILES))
 
 

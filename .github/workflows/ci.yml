@@ -25,6 +25,7 @@ jobs:
       axi_lite: ${{ steps.paths.outputs.axi_lite }}
       fifo: ${{ steps.paths.outputs.fifo }}
       guided: ${{ steps.paths.outputs.guided }}
+      firmware: ${{ steps.paths.outputs.firmware }}
       riscv: ${{ steps.paths.outputs.riscv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,6 +80,16 @@ jobs:
                                 'apps/web/src/workbench/guided/', 'tests/acceptance/test_guided'))
                   or p in ('scripts/check_guided_fifo.py', 'scripts/ci_guided_fifo.py',
                            'scripts/ci_guided_fifo.sh', '.gitattributes') for p in paths)
+              firmware = shared or any(
+                  p.startswith(('src/veriforge/firmware/', 'src/veriforge/riscv/', 'src/veriforge/rtl/',
+                                'src/veriforge/contracts/', 'src/veriforge/core/', 'src/veriforge/api/',
+                                'targets/firmware/', 'targets/riscv/', 'infra/app/', 'scripts/execution/',
+                                'scripts/daily/', 'tests/firmware/', 'tests/acceptance/test_firmware',
+                                'tests/core/test_firmware', 'tests/api/test_firmware', 'tests/test_firmware',
+                                'scripts/ci_firmware', 'apps/web/src/workbench/firmware/'))
+                  or p in ('scripts/check_firmware_linux.py', 'scripts/ci_riscv_studies.py',
+                           'scripts/veriforge.py', 'infra/firmware/Dockerfile.studies', 'tests/test_study_profiles.py',
+                           '.gitattributes', 'pyproject.toml', 'uv.lock') for p in paths)
               riscv = shared or any(
                   p.startswith(('src/veriforge/riscv/', 'src/veriforge/core/riscv_', 'src/veriforge/api/riscv_',
                                 'src/veriforge/contracts/', 'src/veriforge/rtl/', 'targets/riscv/', 'tests/riscv/',
@@ -88,7 +99,7 @@ jobs:
                            'scripts/veriforge.py', 'infra/app/Dockerfile.riscv',
                            '.gitattributes', 'pyproject.toml', 'uv.lock') for p in paths)
               return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic,
-                      'axi_lite': axi_lite, 'guided': guided, 'riscv': riscv}
+                      'axi_lite': axi_lite, 'guided': guided, 'riscv': riscv, 'firmware': firmware}
 
           base = os.environ.get('BASE_SHA', '')
           head = os.environ['HEAD_SHA']
@@ -284,6 +295,13 @@ jobs:
       - name: Exercise isolated Guided FIFO on the current schema
         run: bash scripts/ci_guided_fifo.sh
 
+  firmware:
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    uses: ./.github/workflows/firmware-studies.yml
+    permissions:
+      contents: read
+
   riscv:
     needs: changes
     if: needs.changes.outputs.riscv == 'true'
@@ -294,7 +312,7 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [changes, python, web, fifo, arithmetic, axi_lite, guided, riscv]
+    needs: [changes, python, web, fifo, arithmetic, axi_lite, firmware, guided, riscv]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -311,7 +329,7 @@ jobs:
           if results['changes']['result'] != 'success':
               raise SystemExit('Change selection failed')
           selected = results['changes'].get('outputs', {})
-          for name in ('python', 'web', 'fifo', 'arithmetic', 'axi_lite', 'guided', 'riscv'):
+          for name in ('python', 'web', 'fifo', 'arithmetic', 'axi_lite', 'firmware', 'guided', 'riscv'):
               if selected.get(name) not in ('true', 'false'):
                   raise SystemExit('A selection output is missing')
               if selected[name] == 'true' and results[name]['result'] != 'success':

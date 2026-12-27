@@ -23,6 +23,8 @@ repair_jobs repair_cases eda_repair_jobs""".split()
 # from the archive manifest. Digest ordered row hashes to retain multiplicity.
 _GUIDED_TABLES = """guided_investigations guided_calls guided_proposals guided_runs
 guided_feedback guided_events guided_slot""".split()
+_FIRMWARE_TABLES = """firmware_slot firmware_jobs firmware_cases firmware_events firmware_versions
+firmware_artifacts firmware_reviews""".split()
 _RISCV_TABLES = """riscv_slot riscv_jobs riscv_cases riscv_events riscv_versions riscv_artifacts""".split()
 
 
@@ -108,8 +110,9 @@ def _census(ws, *, fifo_studies=False):
             sql = sql.replace("'sealed',", """'sealed',
                 (SELECT count(*)=34 FROM pg_class WHERE relnamespace='public'::regnamespace
                     AND relkind IN ('r','p','f')) AND""")
-        if getattr(getattr(ws, "profile", None), "slug", None) == "riscv":
-            tables = _TABLES + _RISCV_TABLES
+        family = getattr(getattr(ws, "profile", None), "slug", None)
+        if family in ("riscv", "firmware"):
+            tables = _TABLES + (_RISCV_TABLES if family == "riscv" else _FIRMWARE_TABLES)
             sql = sql.replace(_ROWS, _rows(tables)).replace("'sealed',", f"""'sealed',
                 (SELECT count(*)={len(tables)} FROM pg_class WHERE relnamespace='public'::regnamespace
                     AND relkind IN ('r','p','f')) AND""")

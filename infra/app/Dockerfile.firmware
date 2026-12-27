@@ -1,0 +1,19 @@
+# Only the sealed cross-compiler, simulator and reviewed study inputs.
+ARG BASE
+FROM ${BASE}
+WORKDIR /app
+ENV PATH=/opt/app-venv/bin:/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PYTHONPATH=/app/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+COPY src/veriforge/__init__.py src/veriforge/
+COPY src/veriforge/contracts/__init__.py src/veriforge/contracts/engineering.py src/veriforge/contracts/native_tools.py src/veriforge/contracts/
+COPY src/veriforge/rtl/__init__.py src/veriforge/rtl/oracle.py src/veriforge/rtl/container.py src/veriforge/rtl/runner.py src/veriforge/rtl/
+COPY src/veriforge/riscv src/veriforge/riscv
+COPY src/veriforge/firmware src/veriforge/firmware
+COPY src/veriforge/core/__init__.py src/veriforge/core/firmware_transport.py src/veriforge/core/
+COPY targets/firmware/executable targets/firmware/executable
+COPY targets/riscv/picorv32_top.sv targets/riscv/
+COPY targets/riscv/upstream/picorv32.v targets/riscv/upstream/
+COPY scripts/ci_firmware_acceptance.py scripts/
+ENTRYPOINT []
+USER 1000:1000
+CMD ["python", "-m", "veriforge.core.firmware_transport"]

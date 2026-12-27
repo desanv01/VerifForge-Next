@@ -43,8 +43,12 @@ def digest(path):
 
 
 def stage(dest):
+    return stage_inputs(dest, FIXED, "infra/riscv/Dockerfile", "riscv")
+
+
+def stage_inputs(dest, inputs, base, family):
     pins = {}
-    for name in FIXED:
+    for name in inputs:
         source = ROOT / name
         check(source.is_file() and source.resolve() == source, "Invalid build input")
         target = dest / name
@@ -54,12 +58,12 @@ def stage(dest):
     check(pins["targets/riscv/upstream/picorv32.v"] ==
           "0836050971b3c6cdd28ac3b1e5719a67fb645161912bef1e472e63995ceb0622", "PicoRV32 pin")
     # Use the same installation instructions after the hosted public toolchain layers.
-    recipe = (dest / "infra/riscv/Dockerfile").read_text()
-    app = (dest / "infra/app/Dockerfile.riscv").read_text()
+    recipe = (dest / base).read_text()
+    app = (dest / f"infra/app/Dockerfile.{family}").read_text()
     marker = "ARG BASE\nFROM ${BASE}\n"
     check(app.count(marker) == 1, "Review the simulator stage")
     (dest / "Dockerfile").write_text(recipe.rstrip() + "\nUSER root\n" + app.split(marker)[1] +
-                                     "\nCOPY scripts/check_riscv_linux.py /app/check.py\n")
+                                     f"\nCOPY scripts/check_{family}_linux.py /app/check.py\n")
     pins["Dockerfile"] = digest(dest / "Dockerfile")
     return pins
 
@@ -110,10 +114,20 @@ def check_output(out, image):
 
 
 def main():
+    run_studies("riscv", stage, check_output)
+
+
+def run_studies(family, stage, check_output):
+    """Shared bounded builder, execution and cleanup for the two fixed Linux profiles."""
+    gate, window, count = {
+        "riscv": ("successor-four-case-v1", 480, "four"),
+        "firmware": ("successor-seven-case-v1", 1440, "seven"),
+    }[family]
+    prefix = "VF_" + family.upper()
     check(sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS") == "true"
           and os.environ.get("GITHUB_REPOSITORY") == "desanv01/VerifForge-Next"
           and os.environ.get("GITHUB_EVENT_NAME") in {"workflow_dispatch", "pull_request", "push"}
-          and os.environ.get("VF_RISCV_GATE") == "successor-four-case-v1" and os.getuid() != 0,
+          and os.environ.get(prefix + "_GATE") == gate and os.getuid() != 0,
           "Only the fixed hosted successor workflow can start this check")
     sha = os.environ["GITHUB_SHA"]
     check(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() == sha,
@@ -123,9 +137,9 @@ def main():
     print("Public runner capacity", capacity, flush=True)
     check(capacity["memory"] >= 10240 and capacity["disk"] >= 10240 and capacity["cpus"] >= 4,
           "Insufficient public runner capacity")
-    name = "vf-riscv-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
-    check(re.fullmatch("vf-riscv-[0-9]+-[0-9]+", name), "Invalid run identity")
-    out = ROOT / "ci-artifacts/riscv"
+    name = f"vf-{family}-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+    check(re.fullmatch(f"vf-{family}-[0-9]+-[0-9]+", name), "Invalid run identity")
+    out = ROOT / "ci-artifacts" / family
     out.mkdir(parents=True)
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
 
@@ -169,13 +183,13 @@ def main():
             if name in docker("buildx", "ls", "--format", "{{.Name}}").splitlines():
                 docker("buildx", "rm", name, limit=50)
             check(name not in docker("buildx", "ls", "--format", "{{.Name}}").splitlines(), "Builder still present")
-        end = min(time.monotonic()+480, started+2580)
+        end = min(time.monotonic()+window, started+2100+window)
         try:
             run(["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--name", name,
                  "--user", f"{os.getuid()}:{os.getgid()}", "--cpus", "2", "--memory", "2g", "--pids-limit", "128",
                  "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=128m", "--cap-drop", "ALL", "--security-opt",
-                 "no-new-privileges", "--mount", f"type=bind,src={out},dst=/output", "-e", "VF_RISCV_CI=installed",
-                 "-e", "VF_RISCV_RELEASE="+image, image, "python", "-B", "/app/check.py"], end)
+                 "no-new-privileges", "--mount", f"type=bind,src={out},dst=/output", "-e", prefix + "_CI=installed",
+                 "-e", prefix + "_RELEASE="+image, image, "python", "-B", "/app/check.py"], end)
         finally:
             if docker("ps", "-aq", "--filter", "name=^/"+name+"$"):
                 docker("rm", "-f", name)
@@ -186,7 +200,7 @@ def main():
         (out / "host.json").write_text(json.dumps(meta, sort_keys=True))
         hashes = {p.relative_to(out).as_posix():digest(p) for p in out.rglob("*") if p.is_file()}
         (out / "receipt-sha256.json").write_text(json.dumps(hashes, sort_keys=True))
-        print("Verified four cases", sha, len(hashes)+1, digest(out / "receipt-sha256.json"))
+        print(f"Verified {count} cases", sha, len(hashes)+1, digest(out / "receipt-sha256.json"))
 
 
 if __name__ == "__main__":
