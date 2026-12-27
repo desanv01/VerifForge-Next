@@ -6,7 +6,8 @@ from daily.support import cli, image_id, require
 
 # A release pins an exact, independently inventoried tool image. Never select the latest tag.
 BASE = "vf-riscv-toolchain:sealed-v1"
-TOOLCHAIN = None
+TOOLCHAIN = "sha256:b9cc766eac3be3599a872ec3e1fc9e70ea1355392fbd9fdb3384c2617b6de5b8"
+SPIKE_SHA256 = "703d2b592ece86a46120a759249cacc4dcf2115be57fe57f5d7a457f24087e87"
 
 
 def capacity():
@@ -82,6 +83,8 @@ receipt['libraries'] = {str(p):sha(p) for p in sorted(libs)}
                               limit=90, step="Verify the RISC-V installation"))
     application = probe(app, app_script)
     producer = probe(simulator, sim_script)
+    require(producer["qualification"]["binary_hashes"]["spike"] == SPIKE_SHA256,
+            "The installed Spike executable differs from the sealed build.")
     for field in ("modules", "profile"):
         require(application[field] == producer[field], "RISC-V simulator and application inputs differ.")
     for prefix, values in (("src/veriforge/", producer["modules"]), ("targets/riscv/", producer["profile"]["sources"])):
