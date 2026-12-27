@@ -5,7 +5,7 @@ import secrets
 import time
 from urllib.request import build_opener, ProxyHandler
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, PROFILES
 from daily.runtime import Runtime, OP, OWNER, NoRedirect, choose_port
 from daily.support import ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
 
@@ -35,8 +35,8 @@ class StudyRuntime(Runtime):
         if profile == GUIDED:
             require(state.get("mode") in {"live", "rehearsal"}, "Unknown Guided disclosure mode.")
         self.count = COUNT
-        if profile == RISCV:
-            self.count = "SELECT count(*) FROM riscv_jobs WHERE status IN ('queued','running','cancelling')"
+        if profile in (RISCV, FIRMWARE):
+            self.count = f"SELECT count(*) FROM {profile.slug}_jobs WHERE status IN ('queued','running','cancelling')"
         if profile == GUIDED:
             self.count += " + (SELECT count(*) FROM guided_calls WHERE state IN ('pending','claimed','invoked'))"
         if profile in (ARITHMETIC, AXI_LITE):
@@ -60,9 +60,9 @@ class StudyRuntime(Runtime):
     def _image(self, role):
         return self.release[{"broker": "scheduler", "simulator": "simulator"}.get(role, "image")]
 
-    def _riscv_tools(self):
+    def _study_tools(self):
         tools = self.release["versions"]["simulator"]["qualification"]
-        return "VF_RISCV_TOOLS_SHA256=" + digest(json.dumps(tools, sort_keys=True, separators=(",", ":")).encode())
+        return f"VF_{self.profile.slug.upper()}_TOOLS_SHA256=" + digest(json.dumps(tools, sort_keys=True, separators=(",", ":")).encode())
 
     def _mounts(self, role):
         if role in ("broker", "simulator"):
@@ -104,12 +104,12 @@ class StudyRuntime(Runtime):
                 and not host.get("Devices") and not host.get("DeviceRequests"), "Unexpected service command or limits.")
         if role != "broker":
             require(self.profile.release_env + self.release["simulator"] in conf["Env"], "Wrong study release.")
-            if self.profile == RISCV:
-                require(self._riscv_tools() in conf["Env"], "Wrong RISC-V tool receipt.")
+            if self.profile in (RISCV, FIRMWARE):
+                require(self._study_tools() in conf["Env"], "Wrong study tool receipt.")
         if role in ("api", "worker"):
             require("VF_SESSION_SHA256=" + self.state["session_pin"] in conf["Env"], "Wrong study generation.")
-            if self.profile == RISCV:
-                require("VF_RISCV_APP=" + self.release["head"] in conf["Env"], "Wrong RISC-V application.")
+            if self.profile in (RISCV, FIRMWARE):
+                require(f"VF_{self.profile.slug.upper()}_APP=" + self.release["head"] in conf["Env"], "Wrong study application.")
         if self.profile == GUIDED and role == "api":
             require("VF_GUIDED_MODE=" + self.state["mode"] in conf["Env"] and
                     "VF_GUIDED_APP=" + self.release["head"] in conf["Env"], "Incorrect Guided mode.")
@@ -132,7 +132,7 @@ class StudyRuntime(Runtime):
     def _tmpfs(self, role):
         spec = "noexec,size=64m"
         if role == "simulator":
-            spec = "exec,size=128m" if self.profile == RISCV else "exec,size=512m"
+            spec = "exec,size=128m" if self.profile in (RISCV, FIRMWARE) else "exec,size=512m"
         return "rw,nosuid,nodev,mode=1777," + spec
 
     def _start(self, role):
@@ -148,16 +148,16 @@ class StudyRuntime(Runtime):
             args += self._mount(name, writable)
         if role != "broker":
             args += ["-e", self.profile.release_env + self.release["simulator"]]
-            if self.profile == RISCV:
-                args += ["-e", self._riscv_tools()]
+            if self.profile in (RISCV, FIRMWARE):
+                args += ["-e", self._study_tools()]
         command = []
         if role == "broker":
             args += ["--tmpfs", "/data:rw,noexec,nosuid,nodev,size=16m,mode=1777", "--entrypoint", "valkey-server"]
             command = BROKER_COMMAND
         elif role != "simulator":
             account = "vf_worker" if role == "worker" else ("vf_api" if self.state["compute"] else "vf_history")
-            if self.profile == RISCV:
-                args += ["-e", "VF_RISCV_APP=" + self.release["head"]]
+            if self.profile in (RISCV, FIRMWARE):
+                args += ["-e", f"VF_{self.profile.slug.upper()}_APP=" + self.release["head"]]
             args += ["--group-add", "70", "-e", f"VERIFORGE_DATABASE_URL=postgresql+psycopg://{account}@/veriforge?host=/socket",
                      "-e", "VERIFORGE_ARTIFACT_ROOT=/artifacts", "-e", "VF_SESSION_SHA256=" + self.state["session_pin"]]
             if role == "worker":
@@ -208,8 +208,8 @@ class StudyRuntime(Runtime):
         require(self.state["phase"] == "ready", "Complete study setup first.")
         require(not (compute and self.profile == GUIDED and self.state.get("snapshot")),
                 "Restored Guided workspaces are read-only. Select the original to run studies.")
-        require(not (compute and self.profile == RISCV and self.state.get("snapshot")),
-                "Restored RISC-V workspaces are read-only. Select the original to run studies.")
+        require(not (compute and self.profile in (RISCV, FIRMWARE) and self.state.get("snapshot")),
+                "Restored study workspaces are read-only. Select the original to run studies.")
         self.verify_install(compute)
         if self.profile == GUIDED:
             from guided.privacy import private_storage
@@ -220,11 +220,15 @@ class StudyRuntime(Runtime):
             return self.probe()
         require(not any(k in self.state["services"] for k in ROLES), "Use Stop to settle an earlier session.")
         available = None
-        if self.profile == RISCV:
-            from .riscv import capacity
-            available = capacity()
+        if self.profile in (RISCV, FIRMWARE):
+            if self.profile == FIRMWARE:
+                from .firmware import capacity
+                available = capacity(self.root)
+            else:
+                from .riscv import capacity
+                available = capacity()
             require(not compute or not available["reason"], available["reason"] or "Check study resources.")
-        settle = self.profile == RISCV and not self.state["services"]
+        settle = self.profile in (RISCV, FIRMWARE) and not self.state["services"]
         try:
             return self._open_session(compute, available)
         except Exception:
@@ -235,14 +239,14 @@ class StudyRuntime(Runtime):
     def _open_session(self, compute, available):
         self.ensure_db()
         intact = self.seal()
-        if self.profile == RISCV:
-            require(not compute or intact, "Check damaged RISC-V evidence in history before running studies.")
+        if self.profile in (RISCV, FIRMWARE):
+            require(not compute or intact, "Check damaged study evidence in history before running studies.")
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
                        port=choose_port(self.state.get("port", self.profile.port)), pairing_code=f"{secrets.randbelow(100000000):08d}",
                        compute=compute, expires_at=int(time.time()) + 28740)
-        if self.profile == RISCV:
+        if self.profile in (RISCV, FIRMWARE):
             session["capacity"] = available
-        if self.profile in (AXI_LITE, RISCV):
+        if self.profile in (AXI_LITE, RISCV, FIRMWARE):
             session["profile"] = self.profile.slug
         path = self.control / "session.json"
         (self.control / "drain").unlink(missing_ok=True)
@@ -282,6 +286,12 @@ class StudyRuntime(Runtime):
         writers = "'vf_api','vf_worker'" + (",'vf_guided'" if guided else "")
         require(self.sql(f"SELECT count(*) FROM pg_stat_activity WHERE usename IN ({writers})") == "0",
                 "Study writer still connected.")
+        if self.profile == FIRMWARE:
+            # Only the cold owner can read the complete catalogue with both writers
+            # fenced. Reject schema drift before recovery, login or a new backup.
+            from daily.backup import _census
+            pin = _census(self, fifo_studies=True)["schema_sha256"]
+            require(pin == self.state.get("schema"), "Firmware schema changed. Restore a verified backup.")
         if guided:
             from guided.privacy import verify_roles
             verify_roles(self)
@@ -289,9 +299,9 @@ class StudyRuntime(Runtime):
         if self.sql(self.count) != "0":
             self.admin("revoke")
         require(self.sql(self.count) == "0", "Interrupted work still pending.")
-        if self.profile == RISCV:
-            from .publications import reconcile_riscv
-            return reconcile_riscv(self)
+        if self.profile in (RISCV, FIRMWARE):
+            from .publications import reconcile_study
+            return reconcile_study(self, self.profile.slug)
         if self.profile in (AXI_LITE, GUIDED):
             from .publications import reconcile
             return reconcile(self, guided=guided)
@@ -331,8 +341,16 @@ class StudyRuntime(Runtime):
         for kind in ("broker", "rpc"):
             if kind in self.state["volumes"]:
                 self.retire_volume(kind)
-        if self.state["phase"] == "ready" and self.state.get("compute"):
-            self.ensure_db()
-            self.seal()
+        try:
+            if self.state["phase"] == "ready" and self.state.get("compute"):
+                self.ensure_db()
+                self.seal()
+        except Exception:
+            if self.profile == FIRMWARE:
+                # Writers are gone. Keep the error and the evidence, but never
+                # strand PostgreSQL when the cold schema check rejects a release.
+                self.persist(compute=False)
+                super().stop()
+            raise
         self.persist(compute=False)
         return super().stop()

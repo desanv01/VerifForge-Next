@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { Icon, Mark } from '../icons'
 import { Overlay, Splitter, useMedia } from '../Controls'
 import { Facts } from '../views/shared'
-import { Client, connect, preference, remember, RequestError } from './api'
+import { Client, connect, forgetPairing, preference, remember, RequestError } from './api'
 import { active, design, label, runnable, short, validID, variant } from './model'
 import type { Plan, Scope, Summary } from './model'
 import { identity, locationFor, Notice, Outcome, panels, title, useDesk, useSaved, Workspace } from './common'
@@ -13,7 +13,7 @@ import { Editor } from './Editor'
 import { Investigation } from './Investigation'
 import './execution.css'
 
-export type Session = { api: Client; scope: Scope; client: QueryClient }
+export type Session = { api: Client; scope: Scope; client: QueryClient; reconnect?: () => void }
 const recovery: Record<string,string> = {
   expired:'Access expired. Reopen FIFO studies from the Windows launcher.',
   withdrawn:'Access withdrawn. Check the workspace in the launcher.',
@@ -25,7 +25,9 @@ export function FifoWorkbench() {
   return <PairedWorkbench Profile={Desk} title="FIFO studies"/>
 }
 
-export function PairedWorkbench({ Profile,title,disconnected }: { Profile:ComponentType<Session>; title:string; disconnected?:string }) {
+export function PairedWorkbench({ Profile,title,disconnected,retainOnDisconnect }: {
+  Profile:ComponentType<Session>; title:string; disconnected?:string; retainOnDisconnect?:boolean
+}) {
   const [session,set] = useState<Session>()
   const [pair,offer] = useState<Scope>()
   const [error,report] = useState('')
@@ -33,6 +35,7 @@ export function PairedWorkbench({ Profile,title,disconnected }: { Profile:Compon
   const verified = useRef<number>(0)
   const localRecovery = title !== 'FIFO studies'
   function reset(message = '') {
+    if (retainOnDisconnect && message) forgetPairing()
     ref.current?.abort()
     set(undefined)
     offer(undefined)
@@ -57,8 +60,15 @@ export function PairedWorkbench({ Profile,title,disconnected }: { Profile:Compon
       }} })
       signal.addEventListener('abort',() => client.clear(),{ once:true })
       verified.current = scope.checked_at
-      const disconnect = () => { if (!signal.aborted) reset(recovery.unavailable) }
-      const api = new Client(scope,signal,unpair,localRecovery ? disconnect : undefined)
+      let stale = false, reconciling = false
+      const disconnect = () => {
+        if (signal.aborted) return
+        if (!retainOnDisconnect) return reset(recovery.unavailable)
+        stale = true
+        set(current => current && {...current,reconnect:check})
+      }
+      const api = new Client(scope,signal,unpair,localRecovery ? disconnect : undefined,
+        retainOnDisconnect ? () => !stale && !reconciling : undefined)
       set({ api,scope,client })
       let checking = false
       async function check() {
@@ -69,10 +79,21 @@ export function PairedWorkbench({ Profile,title,disconnected }: { Profile:Compon
           if (signal.aborted) return
           if (next.state !== 'ready') return reset(recovery[next.state] ?? 'Pairing changed. Reconnect to review this workspace.')
           if (next.csrf_token !== scope.csrf_token || next.expires_at !== scope.expires_at) return unpair()
+          if (stale) {
+            reconciling = true
+            stale = false
+            await client.invalidateQueries({predicate:query => ['profile','jobs','job'].includes(String(query.queryKey[0]))},
+              {throwOnError:true})
+            if (signal.aborted || stale) return
+          }
           verified.current = next.checked_at
           set({ scope:next,client,api })
-        } catch { if (!signal.aborted) reset(recovery.unavailable) }
-        finally { checking = false }
+        } catch (e) {
+          if (retainOnDisconnect && (e instanceof TypeError || e instanceof Error && e.name === 'TimeoutError' ||
+              e instanceof RequestError && e.status >= 500)) disconnect()
+          else if (!signal.aborted) reset(recovery.unavailable)
+        }
+        finally { checking = false; reconciling = false }
       }
       const expiry = window.setTimeout(() => reset(recovery.expired),scope.expires_at*1000-Date.now())
       const poll = window.setInterval(check,8000)

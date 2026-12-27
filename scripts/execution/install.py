@@ -1,7 +1,7 @@
 """Pin the runtime images separately. Installation never changes a workspace."""
 import json
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, PROFILES
 from daily.support import ROOT, Hold, cli, digest, files, image_id, read, require, save
 
 BROKER = "valkey/valkey:8.1.4-alpine"
@@ -11,9 +11,12 @@ def publish(context, release, online, profile=FIFO):
     require(profile in PROFILES, "Unsupported installation.")
     active = profile.installed
     dockerfile = "infra/app/Dockerfile." + ("execution" if profile.adapter == "fifo" else profile.slug)
-    if profile == RISCV:
-        from . import riscv
-        base = riscv.toolchain()
+    if profile in (RISCV, FIRMWARE):
+        if profile == FIRMWARE:
+            from . import firmware as producer
+        else:
+            from . import riscv as producer
+        base = producer.toolchain()
     elif online:
         # The normal reader's online dependencies intentionally have no compiler.
         cli("pull", BROKER, limit=300, step="Download Valkey")
@@ -28,7 +31,9 @@ def publish(context, release, online, profile=FIFO):
     paths = ("src/veriforge/contracts/", "src/veriforge/rtl/", f"targets/{profile.adapter}/")
     if profile in (ARITHMETIC, AXI_LITE):
         paths += (f"src/veriforge/{profile.slug}/", f"src/veriforge/core/{profile.slug}_profile.py")
-    if profile == RISCV:
+    if profile == FIRMWARE:
+        paths += ("src/veriforge/firmware/", "targets/riscv/", "scripts/ci_firmware_acceptance.py")
+    if profile in (RISCV, FIRMWARE):
         paths += ("src/veriforge/riscv/",)
     identities = {key: value for key, value in source.items() if key.startswith(paths) or
                   key in {"src/veriforge/__init__.py", "src/veriforge/core/__init__.py",
@@ -50,9 +55,9 @@ def publish(context, release, online, profile=FIFO):
             "-t", simulator, "-f", dockerfile, ".", cwd=context, limit=300,
             step="Package verified study simulator")
         require(image_id(base) == toolchain, "Simulator base changed during installation.")
-    if profile == RISCV:
+    if profile in (RISCV, FIRMWARE):
         release["profile"] = profile.slug
-        release["versions"] = riscv.inspect_install(release["image"], image_id(simulator), source)
+        release["versions"] = producer.inspect_install(release["image"], image_id(simulator), source)
     if profile in (ARITHMETIC, AXI_LITE, GUIDED):
         release["profile"] = profile.slug
         # Verify imports and hashed inputs in both environments before switching

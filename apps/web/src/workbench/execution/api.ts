@@ -7,10 +7,13 @@ const arithmetic = () => meta('profile') === 'arithmetic'
 const axiLite = () => meta('profile') === 'axi_lite'
 const guided = () => meta('profile') === 'guided'
 const riscv = () => meta('profile') === 'riscv'
+const firmware = () => meta('profile') === 'firmware'
 const axiSession = () => JSON.stringify([meta('workspace'),meta('generation'),meta('release')])
-const proofKey = () => riscv() ? 'veriforge.riscv.' + axiSession() : guided() ? 'veriforge.guided.' + axiSession() :
+const proofKey = () => firmware() ? 'veriforge.firmware.' + axiSession() :
+  riscv() ? 'veriforge.riscv.' + axiSession() : guided() ? 'veriforge.guided.' + axiSession() :
   axiLite() ? 'veriforge.axi_lite.' + axiSession() : 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
-const preferenceKey = (key:string) => riscv() ? 'vf.riscv.1.' + meta('workspace') + '.' + key :
+const preferenceKey = (key:string) => firmware() ? 'vf.firmware.1.' + meta('workspace') + '.' + key :
+  riscv() ? 'vf.riscv.1.' + meta('workspace') + '.' + key :
   guided() ? 'vf.guided.1.' + meta('workspace') + '.' + key :
   axiLite() ? 'vf.axi_lite.1.' + meta('release') + '.' + meta('workspace') + '.' + key :
   (arithmetic() ? 'vf.arithmetic.1.' + meta('release') + '.' : 'vf.fifo.1.') + meta('workspace') + '.' + key
@@ -18,6 +21,10 @@ let memory: { key: string; value: string } | undefined
 function proof() {
   if (memory?.key === proofKey()) return memory.value
   try { return sessionStorage.getItem(proofKey()) } catch { return null }
+}
+export function forgetPairing() {
+  if (memory?.key === proofKey()) memory = undefined
+  try { sessionStorage.removeItem(proofKey()) } catch { /* Storage unavailable. */ }
 }
 
 export function preference<T>(key: string, fallback: T, valid: (value: T) => boolean): T {
@@ -45,7 +52,7 @@ async function request(path: string, session: AbortSignal, csrf?: string, option
   const zip = body instanceof Blob
   // Verification can re-open multiple evidence sets on a Windows bind mount.
   // This only bounds the HTTP wait. The native and job clocks are independent.
-  const evidence = (riscv() && path.startsWith('/riscv/jobs')) ||
+  const evidence = (firmware() && path.startsWith('/firmware/')) || (riscv() && path.startsWith('/riscv/jobs')) ||
     (arithmetic() || axiLite() || guided()) && /^\/(attempts|campaigns|repairs|exports|guided)\//.test(path)
   const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(evidence ? 120000 : zip ? 30000 : 15000)])
   const tab = proof()
@@ -90,7 +97,7 @@ export async function connect(signal: AbortSignal, code?: string) {
   const { tab_proof, ...s } = raw
   if (!s.workspace_id || s.workspace_id !== meta('workspace') || !s.generation || s.generation !== meta('generation') ||
       !s.release_id || s.release_id !== meta('release')) {
-    throw new Error('Workspace or release changed. Reopen ' + (axiLite() ? 'AXI-Lite' : arithmetic() ? 'Arithmetic' : 'FIFO') + ' studies from the Windows launcher.')
+    throw new Error('Workspace or release changed. Reopen ' + (firmware() ? 'Firmware MMIO' : axiLite() ? 'AXI-Lite' : arithmetic() ? 'Arithmetic' : 'FIFO') + ' studies from the Windows launcher.')
   }
   if (s.state === 'ready') {
     requireMatch(s.paired && s.csrf_token && s.expires_at * 1000 > Date.now() && s.capabilities?.data === 'ready')
@@ -105,10 +112,12 @@ export async function connect(signal: AbortSignal, code?: string) {
 }
 
 export class Client {
-  constructor(private session: Scope, public signal: AbortSignal, private block: () => void, private disconnect?: () => void) {}
+  constructor(private session: Scope, public signal: AbortSignal, private block: () => void,
+              private disconnect?: () => void, private canWrite?: () => boolean) {}
 
   private async fetch(path: string, options: Options) {
     this.signal.throwIfAborted()
+    if (options.body && this.canWrite && !this.canWrite()) throw new Error('Reconnect and verify the workspace before writing.')
     if (this.session.expires_at * 1000 <= Date.now()) {
       this.block()
       throw new Error('Access expired.')
@@ -134,7 +143,8 @@ export class Client {
   async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string,
                   recoverTimeout?: () => Promise<T>) {
     const hash = await sha256(new TextEncoder().encode(JSON.stringify(confirmation ? [path,body,confirmation] : [path,body])).buffer)
-    const keyName = riscv() ? 'vf.riscv.request.' + axiSession() + '.' + hash :
+    const keyName = firmware() ? 'vf.firmware.request.' + axiSession() + '.' + hash :
+      riscv() ? 'vf.riscv.request.' + axiSession() + '.' + hash :
       guided() ? 'vf.guided.request.' + axiSession() + '.' + hash :
       axiLite() ? 'vf.axi_lite.request.' + axiSession() + '.' + hash :
       (arithmetic() ? 'vf.arithmetic.request.' : 'vf.request.') + this.session.workspace_id + '.' + hash
@@ -202,7 +212,7 @@ export class Client {
     const h = response.headers, sha = h.get('X-Content-SHA256'), length = h.get('content-length')
     requireMatch(response.status === 200 && h.get('content-type')?.split(';')[0] === mime &&
       (!filename || h.get('content-disposition') === 'attachment; filename="' + filename + '"') &&
-      digest(sha) && length && /^\d+$/.test(length) && Number(length) <= (riscv() ? 40 : 20) * 1024 * 1024 &&
+      digest(sha) && length && /^\d+$/.test(length) && Number(length) <= (riscv() || firmware() ? 40 : 20) * 1024 * 1024 &&
       (!expected || (expected.size_bytes === Number(length) && expected.sha256 === sha)))
     const raw = await response.arrayBuffer()
     requireMatch(raw.byteLength === Number(length) && await sha256(raw) === sha)

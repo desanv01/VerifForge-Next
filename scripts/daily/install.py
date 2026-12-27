@@ -19,10 +19,17 @@ def git(*args):
 
 
 def install(online=False, *, execution=False, profile=None):
+    firmware = execution and profile and profile.slug == "firmware"
     if execution:
         from execution.profile import FIFO, PROFILES
         profile = profile or FIFO
         require(profile in PROFILES, "Unsupported installation.")
+        if firmware:
+            from execution.firmware import toolchain, capacity
+            require(not online, "Firmware studies use the reviewed offline toolchain.")
+            resources = capacity()
+            require(not resources["reason"], resources["reason"] or "Check study resources.")
+            toolchain()
         if profile.slug == "riscv":
             from execution.riscv import toolchain
             require(not online, "RISC-V studies use the reviewed offline toolchain.")
@@ -30,6 +37,8 @@ def install(online=False, *, execution=False, profile=None):
     engine_id = engine()
     head = git("rev-parse", "HEAD").decode().strip()
     paths = PATHS + (["scripts/execution", "infra/rtl/Dockerfile"] if execution else [])
+    if firmware:
+        paths.append("scripts/ci_firmware_acceptance.py")
     if execution and profile.slug == "guided":
         paths.append("scripts/guided")
     require(not git("status", "--porcelain", "--", *paths), "Commit or preserve pending installation edits first.")
@@ -40,6 +49,8 @@ def install(online=False, *, execution=False, profile=None):
         sources = SOURCES + (["infra/rtl/Dockerfile"] if execution else [])
         if execution and profile.slug == "guided":
             sources.append("scripts/guided")
+        if firmware:
+            sources.append("scripts/ci_firmware_acceptance.py")
         payload = git("-c", "core.autocrlf=false", "archive", head, *sources)
         with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
             require(all(i.isdir() or i.isfile() for i in archive), "Unsupported build input link.")
@@ -66,7 +77,7 @@ def install(online=False, *, execution=False, profile=None):
         save(context / "pins.json", pins)
         tag = (f"vf-{profile.slug}-app:" if execution else "vf-daily-app:") + head[:16]
         cli("build", "--network", "none", "--build-arg", "BASE=" + base, "-t", tag,
-            "-f", "infra/app/Dockerfile.daily", ".", cwd=context, limit=300, step="Package installed reader")
+            "-f", "infra/app/Dockerfile.firmware-app" if firmware else "infra/app/Dockerfile.daily", ".", cwd=context, limit=300, step="Package installed reader")
         require(git("rev-parse", "HEAD").decode().strip() == head and not git("status", "--porcelain", "--", *paths),
                 "Source changed during installation.")
         release = dict(head=head, engine=engine_id, image=image_id(tag), tag=tag, pg=pg_id,

@@ -1,0 +1,3 @@
+firmware daemon vf_api
+firmware bin vf_worker
+firmware daemon vf_history

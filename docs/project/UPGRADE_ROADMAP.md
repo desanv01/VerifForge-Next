@@ -1,5 +1,9 @@
 # VerifForge Next upgrade roadmap
 
+## Firmware MMIO studies
+
+[Group 10](FIRMWARE_STUDIES.md) separates live, reviewed firmware execution from recorded STATUS inspection. [Issue 99](https://github.com/desanv01/VerifForge-Next/issues/99) tracks two approvals, the one-line register correction and seven executions. [Issue 7](https://github.com/desanv01/VerifForge-Next/issues/7) retains historical import.
+
 ## Guided FIFO studies
 
 [Group 08](https://github.com/desanv01/VerifForge-Next/pull/96) adds [Guided FIFO studies](GUIDED_FIFO.md). One approved first proposal can produce a real checked run, one separately approved follow-up and one exact tool replay. The follow-up stays unexecuted. [Issue #4](https://github.com/desanv01/VerifForge-Next/issues/4) tracks installed and provider qualification separately from scripted CI.
@@ -54,7 +58,7 @@ The inherited Phase A source work closed nine implementation packets. Inherited 
 
 - **N1–N3.** Preservation needs the authorized cold capture and isolated restore. Scoped runtime and planner evidence is recorded above. Current restricted launch, populated adoption and the live planner feedback loop remain open.
 - **N4–N5.** Offline checks covered PostgreSQL fixture retirement observations and the one-shot repair report reader. Live fixture retirement, the fresh six-case repair wave and ordinary report readback remain open. [Workbench issue #1](https://github.com/desanv01/VerifForge-Next/issues/1) [Repair issue #2](https://github.com/desanv01/VerifForge-Next/issues/2)
-- **N6–N7.** Current firmware evidence preserves its recorded-import status. The standalone Spike build needs a host with sufficient available memory. The native Vivado comparison still needs the completed routed baseline, raw reports and independently reviewed requirements. [RISC-V issue #6](https://github.com/desanv01/VerifForge-Next/issues/6) [Firmware issue #7](https://github.com/desanv01/VerifForge-Next/issues/7) [Vivado issue #8](https://github.com/desanv01/VerifForge-Next/issues/8)
+- **N6–N7.** The original firmware and RISC-V bundles still require historical admission. The [installed RISC-V application](RISCV_STUDIES.md) and [Firmware MMIO studies](FIRMWARE_STUDIES.md) use separately identified producers. The native Vivado comparison still needs the completed routed baseline, raw reports and independently reviewed requirements. [RISC-V issue #6](https://github.com/desanv01/VerifForge-Next/issues/6) [Firmware issue #7](https://github.com/desanv01/VerifForge-Next/issues/7) [Vivado issue #8](https://github.com/desanv01/VerifForge-Next/issues/8)
 - **N8.** The KiCad comparator now refuses a configured comparison with duplicate severity metadata. Native exports and effective settings still need a disposable Windows host. [Merged PR #85](https://github.com/desanv01/VerifForge-Next/pull/85) [KiCad issue #9](https://github.com/desanv01/VerifForge-Next/issues/9)
 - **N9.** XDC pin and clock parsing now preserves comments across nonphysical line separators and handles LF, CRLF and CR. The exact carrier XML, effective constraints and independently reviewed cable geometry remain open. [Merged PR #86](https://github.com/desanv01/VerifForge-Next/pull/86) [Cross-domain issue #10](https://github.com/desanv01/VerifForge-Next/issues/10)
 - **N10–N11.** Controlled fault and recovery still require a fresh qualifying scope. The later guarded warm FIFO replay passed its independent functional check and sealed 3,155 bytes of terminal artifacts. Transient peak, calibration and formal evaluation remain open. [Recovery issue #3](https://github.com/desanv01/VerifForge-Next/issues/3) [Evaluation issue #5](https://github.com/desanv01/VerifForge-Next/issues/5)

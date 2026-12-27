@@ -8,7 +8,7 @@ import shutil
 from daily.backup import _census, _CONNECTION, _verified_dump
 from daily.support import HOME, ROOT, digest, docker, engine, exclusive, files, local_path, read, require, save
 from daily.workspace import reconcile_services
-from .profile import FIFO, GUIDED, RISCV, MARKERS, PROFILES, for_action
+from .profile import FIFO, GUIDED, RISCV, FIRMWARE, MARKERS, PROFILES, for_action
 from .runtime import StudyRuntime, ROLES
 
 DEFAULT = FIFO.default
@@ -19,7 +19,7 @@ def _compatible_riscv(current, candidate):
     # A release change must never reinterpret valid history as damaged evidence.
     for field in ("simulator_inputs", "toolchain", "versions"):
         require(current.get(field) and current[field] == candidate.get(field),
-                "RISC-V producer or validator changed. Keep this release and use a separate workspace.")
+                "Study producer or validator changed. Keep this release and use a separate workspace.")
 
 
 def select(root, profile=FIFO):
@@ -79,8 +79,8 @@ def snapshot(ws):
                 and _census(ws, fifo_studies=True) == census, "Evidence changed during backup.")
         save(path / "manifest.json", dict(id=ws.owner, cluster=ws.state["cluster"], snapshot=path.name,
              dump_bytes=len(raw), dump_sha256=digest(raw), release=ws.release, census=census, artifacts=inventory,
-             **({"source_workspace": ws.sql("SELECT workspace_id FROM riscv_slot WHERE id=1 AND version=1")}
-                if ws.profile == RISCV else {}),
+             **({"source_workspace": ws.sql(f"SELECT workspace_id FROM {ws.profile.slug}_slot WHERE id=1 AND version=1")}
+                if ws.profile in (RISCV, FIRMWARE) else {}),
              **({"mode": ws.state["mode"]} if ws.profile == GUIDED else {})))
         save(ws.profile.storage / "BackupRegistry" / (path.name + ".json"),
              {"sha256": digest((path / "manifest.json").read_bytes())})
@@ -146,9 +146,9 @@ def setup(ws):
             if ws.profile == GUIDED and ws.sql("SELECT to_regclass('public.guided_slot') IS NULL") == "t":
                 ws.sql(f"SET vf.guided_mode = '{state['mode']}';\n"
                        + (ws.policy / "schema-v1.sql").read_text(encoding="utf-8"))
-            if ws.profile == RISCV:
-                if ws.sql("SELECT to_regclass('public.riscv_slot') IS NULL") == "t":
-                    ws.sql(f"SET vf.riscv_workspace = '{ws.owner}';\n"
+            if ws.profile in (RISCV, FIRMWARE):
+                if ws.sql(f"SELECT to_regclass('public.{ws.profile.slug}_slot') IS NULL") == "t":
+                    ws.sql(f"SET vf.{ws.profile.slug}_workspace = '{ws.owner}';\n"
                            + (ws.policy / "schema-v1.sql").read_text(encoding="utf-8"))
             else:
                 ws.admin("seed")
@@ -159,11 +159,11 @@ def setup(ws):
             verify_roles(ws)
             require(ws.sql("SELECT mode FROM guided_slot WHERE id=1 AND version=1") == state["mode"],
                     "Guided mode or schema version mismatch.")
-        if ws.profile == RISCV:
+        if ws.profile in (RISCV, FIRMWARE):
             expected = (snapshot_info(Path(state["snapshot"]), ws.profile)[0]["source_workspace"]
                         if state["snapshot"] else ws.owner)
-            require(ws.sql("SELECT workspace_id FROM riscv_slot WHERE id=1 AND version=1") == expected,
-                    "RISC-V workspace or schema version mismatch.")
+            require(ws.sql(f"SELECT workspace_id FROM {ws.profile.slug}_slot WHERE id=1 AND version=1") == expected,
+                    "Study workspace or schema version mismatch.")
         census = _census(ws, fifo_studies=True)
         if state["snapshot"]:
             saved, _ = snapshot_info(Path(state["snapshot"]), ws.profile)
@@ -202,7 +202,11 @@ def run(args):
             for role in ("db", *ROLES):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
-            return {**({"mode": ws.state["mode"], "restored": bool(ws.state["snapshot"])}
+            details = {}
+            if profile == FIRMWARE:
+                from .firmware import capacity
+                details = {"capacity": capacity(root), "restored": bool(ws.state["snapshot"])}
+            return {**details, **({"mode": ws.state["mode"], "restored": bool(ws.state["snapshot"])}
                        if profile == GUIDED else {}), "workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
                     "publications": ws.state.get("publications"),
                     "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute"),
@@ -235,8 +239,13 @@ def run(args):
             release = read(profile.installed) if action == "use-installed" else ws.state.get("previous")
             require(release and release.get("profile", "fifo") == profile.slug and release["engine"] == engine_id and release["pg"] == ws.release["pg"]
                     and release["policy"] == ws.release["policy"], "Release needs a separate migration.")
-            if profile == RISCV:
+            if profile in (RISCV, FIRMWARE):
                 _compatible_riscv(ws.release, release)
+                if profile == FIRMWARE:
+                    from .firmware import reader_identity
+                    require(ws.release["simulator"] == release["simulator"] and
+                            reader_identity(ws.release["image"]) == reader_identity(release["image"]),
+                            "Firmware simulator or evidence reader changed. Use a separate workspace.")
             ws.release = release
             ws.verify_install()
             ws.persist(previous=ws.state["release"], release=release)

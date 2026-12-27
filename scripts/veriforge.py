@@ -9,7 +9,7 @@ import time
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, PROFILES, for_action
+from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, PROFILES, for_action
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
 from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
@@ -22,7 +22,7 @@ STUDY_ACTIONS = tuple(profile.slug + "-" + name for profile in PROFILES for name
     "install", "create", "history", "enable", "restart-api", "status", "stop", "cancel-stop",
     "backup", "restore", "recover", "use-installed", "rollback")) + ("guided-provider",)
 
-STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED, "i": RISCV}
+STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED, "i": RISCV, "m": FIRMWARE}
 
 
 def audit(ws, action, outcome, start):
@@ -82,6 +82,24 @@ def display(args):
         result = run(args)
         if args.json:
             print(json.dumps(result, sort_keys=True))
+        elif args.action == "firmware-status":
+            versions = result["versions"]
+            capacity = result["capacity"]
+            tools = versions["simulator"]["qualification"]["versions"]
+            print("Firmware MMIO  | ", result["workspace"], " | ", result["state"])
+            print("Release       ", result["release"])
+            print("Simulator     ", result["simulator_image"])
+            print("Validator     ", versions["app"]["profile"]["validator_sha256"])
+            print("Tools         ", "  ".join(f"{name} {value}" for name, value in tools.items()))
+            print("Roles         ", "  ".join(f"{name} {value}" for name, value in result["roles"].items()))
+            print(f'Available      {capacity["available_mib"]} MiB memory, '
+                  f'{result["workspace_free_bytes"]/1024**3:.1f} GiB workspace disk')
+            if result["restored"]:
+                print("Restored history is read-only. Select the original workspace to launch studies.")
+            if capacity["reason"]:
+                print(capacity["reason"])
+            if result.get("publications"):
+                print("Last evidence check", json.dumps(result["publications"]))
         elif args.action in STUDY_ACTIONS and "url" in result:
             from execution.workspace import select as select_study
             profile = for_action(args.action)
@@ -159,7 +177,7 @@ def study_menu(args, profile):
         if action == "enable" and input(f"Allow this local session to run {profile.label} simulations and exports? [y/N] ").lower() != "y":
             continue
         if action == "install":
-            item.online = profile != RISCV and input(
+            item.online = profile not in (RISCV, FIRMWARE) and input(
                 "Download dependencies instead of using the reviewed local cache? [y/N] ").lower() == "y"
         if action in {"cancel-stop", "recover"} and input("Revoke pending work and stop this workspace? [y/N] ").lower() != "y":
             continue
@@ -191,6 +209,7 @@ def menu(args):
         print(" X  AXI-Lite studies     |   Register channels, byte strobes and repair")
         print(" G  Guided FIFO studies  |   Reviewed proposals and checked feedback")
         print(" I  RISC-V studies       |   PicoRV32, Spike and program replay")
+        print(" M  Firmware MMIO       |   Boot, STATUS transfers and repair")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
