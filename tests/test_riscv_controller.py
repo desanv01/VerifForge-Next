@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 try:
     from daily.support import Hold
-    from execution import publications
+    from execution import publications, riscv
+    from execution.workspace import _compatible_riscv
     from execution.profile import RISCV, FIFO, for_action
     from execution.runtime import StudyRuntime
 finally:
@@ -46,14 +47,28 @@ def test_partial_publication_and_sealed_files(tmp_path, monkeypatch):
         path = directory / item
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(item.encode())
-        rows.append((key, item, hashlib.sha256(item.encode()).hexdigest(), len(item)))
+        rows.append([key, "sealed", item, hashlib.sha256(item.encode()).hexdigest(), len(item)])
+    versions = [[key, "completed", "sealed", *(row[3] for row in rows[:3])]]
     pending = root / (".pending-" + key + "-ab_0")
     pending.mkdir()
     (pending / "partial").write_bytes(b"incomplete")
     ws = SimpleNamespace(state={"services": {"db": {}}}, root=tmp_path, artifacts=root,
-                         owner="1"*32, sql=lambda q: json.dumps(rows), persist=Mock())
+                         owner="1"*32, sql=lambda q: json.dumps(dict(versions=versions, files=rows)), persist=Mock())
     assert publications.reconcile_riscv(ws)
     assert not pending.exists() and next((tmp_path / "Quarantine").rglob("partial")).read_bytes() == b"incomplete"
+    extra = directory / "unclaimed"
+    extra.mkdir()
+    assert not publications.reconcile_riscv(ws)
+    extra.rmdir()
+    rows[1][1] = "wrong-version"
+    assert not publications.reconcile_riscv(ws)
+    rows[1][1] = "sealed"
+    keep = rows[:]
+    rows.clear()
+    assert not publications.reconcile_riscv(ws)
+    assert directory.is_dir() and ws.persist.call_args.kwargs["publications"]["missing"] == [key]
+    rows.extend(keep)
+    assert publications.reconcile_riscv(ws)
     (directory / "report.json").write_bytes(b"REPORT.JSON")
     assert not publications.reconcile_riscv(ws)
     assert ws.persist.call_args.kwargs["publications"]["damaged"] == [key]
@@ -61,6 +76,32 @@ def test_partial_publication_and_sealed_files(tmp_path, monkeypatch):
     (directory / "export.zip").unlink()
     assert not publications.reconcile_riscv(ws)
     assert ws.persist.call_args.kwargs["publications"]["missing"] == [key]
+
+
+def test_release_switch_requires_prior_reader_compatibility():
+    prior = dict(simulator_inputs="p", toolchain="t", versions={"simulator": {"qualification": "q"}})
+    _compatible_riscv(prior, dict(prior, head="ui-change"))
+    for field in prior:
+        with pytest.raises(Hold, match="separate workspace"):
+            _compatible_riscv(prior, dict(prior, **{field: "changed"}))
+
+
+def test_failed_enable_does_not_leak_database(monkeypatch):
+    services = {}
+    ws = StudyRuntime(dict(id="a" * 32, root=".", release={}, phase="ready", services=services), RISCV)
+    ws.verify_install = Mock()
+    ws.stop = Mock()
+    ws.ensure_db = Mock(side_effect=lambda: services.update(db={"id": "db"}))
+    ws.seal = Mock(return_value=False)
+    monkeypatch.setattr(riscv, "capacity", lambda: {"reason": "pressure"})
+    with pytest.raises(Hold, match="pressure"):
+        ws.open(compute=True)
+    ws.ensure_db.assert_not_called()
+    ws.stop.assert_not_called()
+    monkeypatch.setattr(riscv, "capacity", lambda: {"reason": None})
+    with pytest.raises(Hold, match="damaged"):
+        ws.open(compute=True)
+    ws.stop.assert_called_once_with(cancel=True)
 
 
 def test_successor_ci_selects_and_requires_real_cases():

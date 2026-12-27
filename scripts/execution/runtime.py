@@ -219,13 +219,24 @@ class StudyRuntime(Runtime):
             require(self.state["compute"] == compute, "Stop the current session before switching execution mode.")
             return self.probe()
         require(not any(k in self.state["services"] for k in ROLES), "Use Stop to settle an earlier session.")
-        self.ensure_db()
-        intact = self.seal()
+        available = None
         if self.profile == RISCV:
             from .riscv import capacity
             available = capacity()
-            require(not compute or intact, "Check damaged RISC-V evidence in history before running studies.")
             require(not compute or not available["reason"], available["reason"] or "Check study resources.")
+        settle = self.profile == RISCV and not self.state["services"]
+        try:
+            return self._open_session(compute, available)
+        except Exception:
+            if settle and (self.state["services"] or self.state.get("compute")):
+                self.stop(cancel=True)
+            raise
+
+    def _open_session(self, compute, available):
+        self.ensure_db()
+        intact = self.seal()
+        if self.profile == RISCV:
+            require(not compute or intact, "Check damaged RISC-V evidence in history before running studies.")
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
                        port=choose_port(self.state.get("port", self.profile.port)), pairing_code=f"{secrets.randbelow(100000000):08d}",
                        compute=compute, expires_at=int(time.time()) + 28740)

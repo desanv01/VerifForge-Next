@@ -14,6 +14,14 @@ from .runtime import StudyRuntime, ROLES
 DEFAULT = FIFO.default
 
 
+def _compatible_riscv(current, candidate):
+    # Saved publications bind the producer modules, profile and installed tool identities.
+    # A release change must never reinterpret valid history as damaged evidence.
+    for field in ("simulator_inputs", "toolchain", "versions"):
+        require(current.get(field) and current[field] == candidate.get(field),
+                "RISC-V producer or validator changed. Keep this release and use a separate workspace.")
+
+
 def select(root, profile=FIFO):
     mark = read(root / f"{profile.slug}.json")
     key = mark["id"]
@@ -227,6 +235,8 @@ def run(args):
             release = read(profile.installed) if action == "use-installed" else ws.state.get("previous")
             require(release and release.get("profile", "fifo") == profile.slug and release["engine"] == engine_id and release["pg"] == ws.release["pg"]
                     and release["policy"] == ws.release["policy"], "Release needs a separate migration.")
+            if profile == RISCV:
+                _compatible_riscv(ws.release, release)
             ws.release = release
             ws.verify_install()
             ws.persist(previous=ws.state["release"], release=release)
