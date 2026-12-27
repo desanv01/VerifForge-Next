@@ -1,5 +1,6 @@
 """Offline qualification for the fixed PicoRV32 boot and MMIO profile."""
 import json
+import re
 import shutil
 
 from daily.support import HOME, cli, image_id, require
@@ -97,6 +98,8 @@ receipt['libraries'] = {str(p):sha(p) for p in sorted(libs)}
 
 def reader_identity(image):
     """Compare actual installed readers, including releases predating request-key binding."""
+    require(isinstance(image, str) and re.fullmatch("sha256:[0-9a-f]{64}", image) and image_id(image) == image,
+            "Restore the pinned firmware reader image before switching releases.")
     output = cli("run", "--pull", "never", "--rm", "--network", "none", "--read-only",
                  "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "32",
                  "--memory", "128m", "--cpus", "1", "--entrypoint", "python", image, "-I", "-B", "-c",

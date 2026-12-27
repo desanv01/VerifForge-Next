@@ -209,3 +209,11 @@ def test_rejected_firmware_seal_still_stops_database_and_socket(tmp_path, monkey
         ws.stop(cancel=True)
     ws.persist.assert_called_once_with(compute=False)
     stopped.assert_called_once_with()
+
+
+@pytest.mark.parametrize("image", ["firmware:latest", "--privileged", "sha256:" + "x"*64, None])
+def test_reader_probe_only_accepts_pinned_images(monkeypatch, image):
+    monkeypatch.setattr(firmware, "image_id", pytest.fail)
+    monkeypatch.setattr(firmware, "cli", pytest.fail)
+    with pytest.raises(Hold, match="pinned firmware reader image"):
+        firmware.reader_identity(image)
