@@ -24,6 +24,7 @@ export function PreviewBytes({api,job,item}:Context & {item:Artifact}) {
   const bytes = preview.data
   if (preview.error) return <Notice error={preview.error} retry={preview.refetch}/>
   if (!bytes) return <p role="status">Verifying bytes…</p>
+  if (!bytes.length) return <p role="status">SHA-256 verified · Empty file (0 bytes). No bytes to inspect.</p>
   const offset = Math.floor(cursor/128)*128
   return <div className="fx-stack">
     <div className="iv-actions">

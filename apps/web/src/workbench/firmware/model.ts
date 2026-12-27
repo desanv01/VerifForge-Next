@@ -67,7 +67,7 @@ export type Job = Origin & Plan & {
   id:string;revision:number;version_id:string|null;created_at:number;deadline:number;finished_at:number|null
   status:string;outcome:string;reason:string|null;integrity:string;cases:Slot[];events:Event[];artifacts:Artifact[];reviews:Review[]
 }
-export type Library = {revision:number;items:Job[]}
+export type Library = {revision:number;items:Job[];next_before:number|null}
 export const live = (j:Job) => ['queued','running','cancelling'].includes(j.status)
 export const verdict = (c:Slot) => c.summary?.verdict ? label(c.summary.verdict) : 'No design verdict'
 export const title = (j:Job) => j.operation === 'reproduce' ? 'A · Reproduction':'B · Validation'

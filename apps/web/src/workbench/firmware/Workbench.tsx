@@ -10,7 +10,7 @@ import { preference, remember, RequestError } from '../execution/api'
 import { label, runnable, short, validID } from '../execution/model'
 import { approve, cancel, detail, evidence, list, preview, profile, recordDecision } from './api'
 import { cases, codes, evidenceState, live, names, parentOf, reproduced, same, time, title, uint, verdict } from './model'
-import type { Decision, Job, Preview } from './model'
+import type { Decision, Job, Library, Preview } from './model'
 import { Approval, Capacity, Plan, Tools } from './Program'
 import { at, sections, selected, Investigation } from './Study'
 import type { View } from './Study'
@@ -29,9 +29,23 @@ function address(workspace:string) {
   const view = {...at('missing'),...Object.fromEntries(params),index:Number(params.get('index') ?? 2)}
   return valid(view) && params.get('workspace') === workspace ? view : at('missing')
 }
-function History({jobs,go,newStudy,dismiss}:{jobs:Job[];go:(view:View)=>void;newStudy:()=>void;dismiss?:()=>void}) {
+function History({first,api,source,refresh,go,newStudy,dismiss}:{
+  first:Library;api:Session['api'];source:string;refresh:()=>void;go:(view:View)=>void;newStudy:()=>void;dismiss?:()=>void
+}) {
   const [term,set] = useState('')
   const [status,filter] = useState('all')
+  const [cursors,page] = useState<number[]>([])
+  const before = cursors.at(-1)
+  const older = useQuery({queryKey:['jobs',source,'before',before],enabled:!!before,
+    queryFn:({signal}) => list(api,source,signal,before)})
+  const changed = !!before && !!older.data && older.data.revision !== first.revision
+  useEffect(() => {
+    if (changed) {page([]);refresh()}
+  },[changed,refresh])
+  const current = before && !changed ? older.data:first
+  const jobs = current?.items ?? []
+  const next = current?.next_before
+  const start = before ? first.revision-before+2:1
   const items = jobs.filter(j => (status === 'all' || j.status === status) &&
     [j.id,j.status,j.outcome,j.reason,j.operation,j.version_id,j.parent?.job_id,j.reviews.at(-1)?.decision,...j.cases.flatMap(c => [c.campaign_id,c.attempt_id,c.summary?.failure_signature?.signature_hash,
       c.summary?.failure_signature?.failure_class,c.summary?.failure_signature?.requirement_id])].join(' ').toLowerCase().includes(term.toLowerCase().trim()))
@@ -44,10 +58,18 @@ function History({jobs,go,newStudy,dismiss}:{jobs:Job[];go:(view:View)=>void;new
       }}/>
       <select aria-label="Execution status" value={status} onChange={e => filter(e.target.value)}>
         <option value="all">All statuses</option>
-        {[...new Set(jobs.map(j => j.status))].map(s => <option key={s} value={s}>{label(s)}</option>)}</select>
+        {[...new Set([...jobs.map(j => j.status),...(status === 'all' ? []:[status])])].map(s => <option key={s} value={s}>{label(s)}</option>)}</select>
       {dismiss && <button aria-label="Close search" onClick={dismiss}><Icon name="close"/></button>}
     </div>
-    {!jobs.length ? <div className="fx-empty"><Icon name="status" size={38}/><h2>No studies yet</h2>
+    {(before || next) && <div className="iv-row">
+      <small role="status">{current ? start+'–'+(start+jobs.length-1)+' of '+first.revision+' · Filters apply to this page':'Reading history…'}</small>
+      <div className="iv-actions">
+        <button disabled={!before} onClick={() => page(cursors.slice(0,-1))}>Newer studies</button>
+        <button disabled={!next || !!older.error} onClick={() => next && page([...cursors,next])}>Older studies</button>
+      </div>
+    </div>}
+    {before && older.error && <Notice error={older.error} retry={older.refetch}/>}
+    {!current ? null : !jobs.length ? <div className="fx-empty"><Icon name="status" size={38}/><h2>No studies yet</h2>
       <p>Open the PicoRV32 profile to review the boot code, native register map and STATUS address before starting a run.</p></div> :
       !items.length ? <p>No matching studies. <button onClick={() => {set('');filter('all')}}>Clear filters</button></p> :
         <div className="fx-results">{items.map(j => <button key={j.id} onClick={() => go(at(j.id))}>
@@ -78,15 +100,27 @@ function Desk({api,scope,client,reconnect}:Session) {
   const setup = useQuery({queryKey:['profile'],queryFn:({signal}) => profile(api,scope,signal),refetchInterval:reconnect ? false:15000})
   const source = setup.data?.source_workspace_id
   const library = useQuery({queryKey:['jobs',source],queryFn:({signal}) => list(api,source!,signal),enabled:!!source,
-    refetchInterval:reconnect ? false:q => q.state.data?.items.some(live) ? 2500 : 30000})
+    refetchInterval:reconnect ? false:q => q.state.data?.items.some(live) ? false:30000})
   const record = useQuery({queryKey:['job',source,id],queryFn:({signal}) => detail(api,source!,id,signal),enabled:reading && !!source,
     refetchInterval:reconnect ? false:q => q.state.data && live(q.state.data) ? 1800:30000})
-  const jobs = library.data?.items ?? []
+  // Refresh a single active job even when looking at another page. Revalidating the entire
+  // first page on every heartbeat repeatedly opens multiple immutable evidence sets.
+  const running = library.data?.items.find(live)
+  const following = useQuery({queryKey:['job',source,running?.id],enabled:!!running && running.id !== id,
+    queryFn:({signal}) => detail(api,source!,running!.id,signal),
+    refetchInterval:reconnect ? false:q => !q.state.data || live(q.state.data) ? 2500:false})
+  const latest = running?.id === id ? record.data:following.data
+  const jobs = (library.data?.items ?? []).map(j => latest?.id === j.id && latest.revision >= j.revision ? latest:j)
   const settings = setup.data
   const job = reading ? record.data : undefined
   const readOnly = scope.capabilities.queue === 'disabled'
   const ready = runnable(scope) && settings?.ready && settings.capacity.available_mib >= settings.capacity.required_mib
   const active = job && live(job) ? job : jobs.find(j => live(j) && j.id !== job?.id)
+  useEffect(() => {
+    if (settings && library.data && settings.revision > library.data.revision && !reconnect) {
+      void client.invalidateQueries({queryKey:['jobs',source],exact:true})
+    }
+  },[settings?.revision,library.data?.revision,reconnect,client,source])
   // The profile disallows a second job until the active one settles. The
   // detail poll is faster, so recheck admission as soon as it goes terminal.
   const [wasActive,track] = useState(false)
@@ -103,14 +137,18 @@ function Desk({api,scope,client,reconnect}:Session) {
   const access = reconnect ? 'Stale · writes locked' : readOnly ? 'Read-only history' : active ? 'Job '+active.status :
     setup.error ? 'Check connection' : rechecking ? 'Checking tools' :
     ready ? 'Execution enabled' : settings ? 'Runs unavailable' : 'Checking tools'
-  const stale = !!(reconnect || library.error || setup.error || (reading && record.error))
+  const stale = !!(reconnect || library.error || setup.error || (reading && record.error) || (running && following.error))
   const blocked = busy || stale || !!problem
   const current = settings && library.data && library.data.revision === settings.revision
 
   const wrongVersion = !!job && ((!!view.version && job.version_id !== view.version && job.integrity !== 'damaged') ||
     (view.case !== 'auto' && !job.cases.some(c => c.case === view.case)))
   const verified = job?.integrity === 'verified' && !wrongVersion
-  const original = jobs.find(j => j.id === job?.parent?.job_id)
+  const parentId = verified ? job?.parent?.job_id:undefined
+  const recentParent = jobs.find(j => j.id === parentId)
+  const prior = useQuery({queryKey:['job',source,parentId],enabled:!!parentId && !recentParent,
+    queryFn:({signal}) => detail(api,source!,parentId!,signal)})
+  const original = recentParent ?? (!prior.error ? prior.data:undefined)
   const linked = original && reproduced(original) && same(job?.parent,parentOf(original)) && original.release_id === job?.release_id ? original:undefined
   const report = useQuery({queryKey:['report',id,job?.version_id],enabled:verified,
     queryFn:({signal}) => evidence(api,job!,signal)})
@@ -173,7 +211,9 @@ function Desk({api,scope,client,reconnect}:Session) {
     go(at(result.id),true)
   }
   async function refresh() {
-    const results = await Promise.all([setup.refetch(),...(source ? [library.refetch()]:[]),...(source && reading ? [record.refetch()]:[])])
+    const results = await Promise.all([setup.refetch(),...(source ? [library.refetch()]:[]),...(source && reading ? [record.refetch()]:[]),
+      ...(parentId && !recentParent ? [prior.refetch()]:[]),...(running && running.id !== id ? [following.refetch()]:[])])
+    await client.invalidateQueries({queryKey:['jobs',source,'before']})
     if (results.every(r => r.isSuccess)) fail(undefined)
   }
   async function change(work:()=>Promise<void>) {
@@ -204,7 +244,9 @@ function Desk({api,scope,client,reconnect}:Session) {
     window.addEventListener('keydown',key)
     return () => window.removeEventListener('keydown',key)
   },[])
-  const historyView = <History jobs={jobs} go={go} newStudy={newStudy}/>
+  const historyView = (dismiss?:()=>void) => library.data && source ?
+    <History key={library.data.revision} api={api} source={source} first={{...library.data,items:jobs}} refresh={library.refetch}
+      go={go} newStudy={newStudy} dismiss={dismiss}/> : <p role="status">Reading studies…</p>
   const nav = <nav className="vf-nav" aria-label="Explorer">
     <button aria-current={id === 'history' ? 'page':undefined} onClick={home}><Icon name="home"/>History</button>
     <button aria-current={id === 'new' ? 'page':undefined} onClick={newStudy}><Icon name="status"/>PicoRV32 profile</button>
@@ -247,7 +289,7 @@ function Desk({api,scope,client,reconnect}:Session) {
           {setup.error && <Notice error={setup.error} retry={setup.refetch}/>}
           {problem && <div className="fx-notice" role="alert">{problem.message}
             <button disabled={busy} onClick={() => {home();if (reconnect) reconnect();else void refresh()}}>Reload history</button></div>}
-          {id === 'history' ? library.data ? historyView : !library.error && <p role="status">Reading studies…</p> :
+          {id === 'history' ? (!library.error || library.data) && historyView() :
 
             id === 'new' ? settings ? <>
               <div className="iv-row"><div><p className="iv-kicker">Firmware MMIO studies / Profile</p><h1>PicoRV32 · RV32I · STATUS offset</h1></div>
@@ -260,8 +302,9 @@ function Desk({api,scope,client,reconnect}:Session) {
               {record.error && <Notice error={record.error} retry={record.refetch}/>}
               {verified && report.error && <Notice error={report.error} retry={report.refetch}/>}
               {verified && job.parent && !consistent &&
-                (parent.error ? <Notice error={parent.error} retry={parent.refetch}/> :
-                  (library.data && !linked) || (report.data && parent.data) ? <p className="fx-notice" role="alert">The sealed parent could not be matched. Refresh both records before reviewing.</p> :
+                (!recentParent && prior.error ? <Notice error={prior.error} retry={prior.refetch}/> :
+                  parent.error ? <Notice error={parent.error} retry={parent.refetch}/> :
+                  (original && !linked) || (report.data && parent.data) ? <p className="fx-notice" role="alert">The sealed parent could not be matched. Refresh both records before reviewing.</p> :
                     <p role="status">Checking the original report…</p>)}
               {verified && !report.error && !report.data && <p role="status">Checking report and manifest…</p>}
               <Investigation api={api} job={job} jobs={jobs} study={verified && !report.error ? report.data:undefined}
@@ -279,7 +322,7 @@ function Desk({api,scope,client,reconnect}:Session) {
     </footer>
     {modal === 'menu' && <Overlay mode="menu" label="Explorer" dismiss={() => show(undefined)}>{nav}</Overlay>}
     {modal === 'search' && <Overlay mode="search" label="Search studies" dismiss={() => show(undefined)}>
-      <History jobs={jobs} go={go} newStudy={newStudy} dismiss={() => show(undefined)}/>
+      {historyView(() => show(undefined))}
     </Overlay>}
     {modal === 'tools' && <Overlay mode="tools" label="Tools and access" dismiss={() => show(undefined)}>
       <div className="vf-settings iv fx-stack"><Facts rows={[

@@ -1,7 +1,7 @@
 import { Blob as NodeBlob } from 'node:buffer'
 import { createHash, webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { FirmwareWorkbench } from './Workbench'
 import { canonical, cases, checkJob, file, header, live, mode, orders, parentOf, programFiles, registers } from './model'
@@ -39,7 +39,7 @@ const conflict = {requirement_id:'FIRMWARE_STATUS_ADDRESS',mmio_sequence:2,bus_s
   expected_address:0x40000004,observed_address:0x40000008,expected_probe:0x55667788,observed_probe:0}
 const signature = {requirement_id:conflict.requirement_id,first_cycle:95,failure_class:'firmware.status_offset',
   expected:'expected',observed:'observed',signature_hash:sha}
-function job(parent?:Job,complete = true):Job {
+function job(parent?:Job,complete = true,emptyProgram?:string):Job {
   const operation = parent ? 'validate':'reproduce'
   const id = parent ? 'job-b':'job-a'
   const j:Job = {...origin,id,operation,parent:parent ? parentOf(parent):null,revision:1,version_id:null,
@@ -70,6 +70,15 @@ function job(parent?:Job,complete = true):Job {
       provenance:'verified',study_environment_hash:sha,observation_sha256:hash(JSON.stringify(observation)),execution_sha256:sha,
       original_bad_hash:plan.sources[header('bad')],selected_header_hash:plan.sources[header(c.case)],
       candidate_diff_sha256:c.case.startsWith('candidate') ? plan.candidate_diff_sha256:null}
+    if (emptyProgram && c.case === 'bad') {
+      Object.assign(j,{status:'failed',outcome:'inconclusive'})
+      c.status = 'failed'
+      Object.assign(c.summary,{accepted:false,execution_status:'failed',verdict:'inconclusive',reason:'Synthetic build failure',
+        provenance:'incomplete',retired_count:0,transfer_count:0,mmio_count:0,cycles:0,termination:null,mailbox:null,
+        first_conflict:null,failure_signature:null,observation_sha256:null,program_hashes:{[emptyProgram]:hash('')}})
+      add(c.case+'/'+emptyProgram,'',c)
+      continue
+    }
     for (const k of programFiles) add(c.case+'/'+k,'synthetic',c)
     for (const [k,v] of Object.entries(texts)) if (!k.includes('/') && k !== 'harness.py') add(c.case+'/'+k,v,c)
     add(c.case+'/registers.h',texts[header(c.case)],c)
@@ -162,7 +171,13 @@ function setup(options:Options={}) {
       return Response.json(next)
     }
     if (url === '/api/firmware/profile') return Response.json(profile())
-    if (url === '/api/firmware/jobs') return Response.json({revision:jobs.length,items:jobs})
+    const page = url.match(/^\/api\/firmware\/jobs\?(?:before=(\d+)&)?limit=5$/)
+    if (page) {
+      const start = page[1] ? Math.max(0,jobs.length-Number(page[1])+1):0
+      const items = jobs.slice(start,start+5)
+      const end = start+items.length
+      return Response.json({revision:jobs.length,items,next_before:end < jobs.length ? jobs.length-end+1:null})
+    }
     if (!j) return new Response(null,{status:404})
     if (url.endsWith(j.id)) return Response.json(j)
     const match = url.match(/cases\/([^/]+)\/projection\?order=0&radius=16/)
@@ -255,6 +270,52 @@ it('pins validation to A2 and preserves the report on decline',async () => {
   await screen.findByRole('heading',{name:'B · Validation'},wait)
   expect(writes[2].body).toEqual({revision:1,operation:'validate',parent_job_id:a.id,parent_version_id:a.version_id,preview_sha256:expect.any(String)})
 })
+function past(id:string):Job {
+  return {...job(undefined,false),id,status:'cancelled',finished_at:now}
+}
+it('polls the active job without rereading history and refreshes admission at settlement',async () => {
+  const active = job(undefined,false)
+  const writes = setup({jobs:[active]})
+  await pair()
+  await screen.findByRole('button',{name:'Cancel job'},wait)
+  await click('History')
+  const count = (path:string) => vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/firmware/'+path).length
+  await waitFor(() => expect(count('jobs/job-a')).toBeGreaterThan(1),wait)
+  expect(count('jobs?limit=5')).toBe(1)
+  Object.assign(active,{status:'cancelled',finished_at:now})
+  await waitFor(() => expect(screen.getByRole('contentinfo')).toHaveTextContent('Execution enabled'),wait)
+  expect(count('jobs?limit=5')).toBeGreaterThan(1)
+  expect(writes).toHaveLength(0)
+})
+it('opens off-page parents, pages older jobs and resets to newest after changes',async () => {
+  const a = job(), b = job(a)
+  const jobs = [b,...Array.from({length:9},(_,i) => past('past-'+i)),a]
+  const writes = setup({jobs})
+  await pair()
+  await tab('Repair')
+  await screen.findByText(/5 cycles earlier/,{},wait)
+  expect(fetch).toHaveBeenCalledWith('/api/firmware/jobs/job-a',expect.anything())
+  await click('History')
+  await click('Older studies')
+  await screen.findByText(/6–10 of 11/,{},wait)
+  await click('Older studies')
+  await screen.findByText(/11–11 of 11/,{},wait)
+  fireEvent.click(within(screen.getByRole('main')).getByRole('button',{name:/job-a/}))
+  await screen.findByRole('heading',{name:'A · Reproduction'},wait)
+  await tab('Evidence')
+  await screen.findByRole('button',{name:'Download report'},wait)
+  await click('History')
+  await click('Older studies')
+  await screen.findByText(/6–10 of 11/,{},wait)
+  await click('Newer studies')
+  await screen.findByText(/1–5 of 11/,{},wait)
+  await click('Older studies')
+  await screen.findByText(/6–10 of 11/,{},wait)
+  jobs.unshift(past('newest'))
+  await click('Refresh')
+  await screen.findByText(/1–5 of 12/,{},wait)
+  expect(writes).toHaveLength(0)
+},30000)
 it('uses measured coordinates, raw source and byte-lane comparison, switches replay parents and appends human reviews',async () => {
   const a = job(), b = job(a)
   const writes = setup({jobs:[b,a]})
@@ -329,6 +390,17 @@ it('does not save changed artifact bytes or queue a replacement job',async () =>
   await pair()
   await click('Download firmware.elf')
   await screen.findByText(/Download blocked/,{},wait)
+  expect(writes).toHaveLength(0)
+})
+it.each(['main.o','firmware.elf','firmware.bin'])('shows a verified empty %s from a failed build without a byte cursor',async name => {
+  const writes = setup({jobs:[job(undefined,true,name)],selection:'&case=bad&panel=Evidence'})
+  await pair()
+  await click('Inspect bytes')
+  await screen.findByText(/SHA-256 verified · Empty file/,{},wait)
+  expect(screen.queryByLabelText('Byte offset')).toBeNull()
+  expect(screen.queryByRole('region',{name:'Hexadecimal bytes'})).toBeNull()
+  expect(screen.getByRole('button',{name:'Download selected file'})).toBeEnabled()
+  await click('Close preview')
   expect(writes).toHaveLength(0)
 })
 it('withholds verdicts for timeouts and damaged publications',async () => {

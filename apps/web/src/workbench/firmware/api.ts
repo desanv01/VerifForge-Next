@@ -30,9 +30,14 @@ async function checkProfile(p:Profile,scope:Scope) {
 export async function profile(api:Client,scope:Scope,signal:AbortSignal) {
   return checkProfile(await api.read<Profile>('/firmware/profile',{signal}),scope)
 }
-export async function list(api:Client,source:string,signal:AbortSignal) {
-  const data = await api.read<Library>(jobs,{signal})
-  requireMatch(uint(data.revision) && data.revision === data.items.length &&
+export async function list(api:Client,source:string,signal:AbortSignal,before?:number) {
+  requireMatch(before === undefined || (uint(before) && before > 0))
+  const data = await api.read<Library>(jobs+'?'+(before ? 'before='+before+'&':'')+'limit=5',{signal})
+  // A large publication may shorten a page. Ordinals remain dense and cursors are exclusive.
+  const newest = before ? Math.min(before-1,data.revision):data.revision
+  const oldest = newest-data.items.length+1
+  requireMatch(uint(data.revision) && data.items.length <= 5 && oldest >= 1 &&
+    (!!data.items.length === !!newest) && data.next_before === (oldest > 1 ? oldest:null) &&
     new Set(data.items.map(j => j.id)).size === data.items.length)
   data.items.forEach(j => checkJob(j,source))
   return data
