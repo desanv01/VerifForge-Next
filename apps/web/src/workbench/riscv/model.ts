@@ -39,6 +39,7 @@ export type Job = Origin & {
 }
 export type Library = {revision:number;items:Job[]}
 export const live = (j:Job) => ['queued','running','cancelling'].includes(j.status)
+export const evidenceState = (j:Job) => live(j) ? 'Evidence pending' : 'Evidence '+j.integrity
 export const hex = (n:number) => '0x'+n.toString(16).padStart(8,'0')
 export const time = (n:number) => new Date(n*1000).toLocaleString()
 export const uint = (n:unknown):n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0xffffffff

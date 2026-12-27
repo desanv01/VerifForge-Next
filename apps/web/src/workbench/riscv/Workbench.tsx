@@ -9,7 +9,7 @@ import { Notice, useSaved } from '../execution/common'
 import { preference, remember, RequestError } from '../execution/api'
 import { label, runnable, short, validID } from '../execution/model'
 import { approve, cancel, detail, list, preview, profile } from './api'
-import { cases, live, names, same, time, uint } from './model'
+import { cases, evidenceState, live, names, same, time, uint } from './model'
 import type { Job, Preview } from './model'
 import { Capacity, Plan, Tools } from './Program'
 import { at, sections, selected, Study, verdict } from './Study'
@@ -27,7 +27,7 @@ function address(workspace:string) {
   const view = {...at('missing'),...Object.fromEntries(params),order:Number(params.get('order'))}
   return valid(view) && params.get('workspace') === workspace ? view : at('missing')
 }
-function History({jobs,go,newStudy}:{jobs:Job[];go:(view:View)=>void;newStudy:()=>void}) {
+function History({jobs,go,newStudy,dismiss}:{jobs:Job[];go:(view:View)=>void;newStudy:()=>void;dismiss?:()=>void}) {
   const [term,set] = useState('')
   const [status,filter] = useState('all')
   const items = jobs.filter(j => (status === 'all' || j.status === status) &&
@@ -35,7 +35,7 @@ function History({jobs,go,newStudy}:{jobs:Job[];go:(view:View)=>void;newStudy:()
       c.summary?.failure_signature?.failure_class,c.summary?.failure_signature?.requirement_id])].join(' ').toLowerCase().includes(term.toLowerCase().trim()))
   return <div className="iv fx-history fx-stack">
     <div className="iv-row"><div><p className="iv-kicker">RISC-V studies / History</p><h1>Investigations</h1></div>
-      <button className="iv-primary" onClick={newStudy}><Icon name="status"/>PicoRV32 · RV32I · Spike</button></div>
+      {!dismiss && <button className="iv-primary" onClick={newStudy}><Icon name="status"/>PicoRV32 · RV32I · Spike</button>}</div>
     <div className="iv-actions"><input type="search" aria-label="Search history" placeholder="Job, attempt or failure signature"
       value={term} onChange={e => set(e.target.value)} onKeyDown={e => {
         if (e.key === 'Enter' && items.length === 1) go(at(items[0].id))
@@ -43,13 +43,14 @@ function History({jobs,go,newStudy}:{jobs:Job[];go:(view:View)=>void;newStudy:()
       <select aria-label="Execution status" value={status} onChange={e => filter(e.target.value)}>
         <option value="all">All statuses</option>
         {[...new Set(jobs.map(j => j.status))].map(s => <option key={s} value={s}>{label(s)}</option>)}</select>
+      {dismiss && <button aria-label="Close search" onClick={dismiss}><Icon name="close"/></button>}
     </div>
     {!jobs.length ? <div className="fx-empty"><Icon name="status" size={38}/><h2>No studies yet</h2>
       <p>Open the PicoRV32 profile to review the smoke program, register fault and both replays.</p></div> :
       !items.length ? <p>No matching studies. <button onClick={() => {set('');filter('all')}}>Clear filters</button></p> :
         <div className="fx-results">{items.map(j => <button key={j.id} onClick={() => go(at(j.id))}>
           <Icon name="status"/><span><strong>{short(j.id)}</strong><small>RV32I · Four cases</small></span>
-          <time>{time(j.created_at)}</time><span>{label(j.status)}<small>{j.integrity === 'verified' ? 'Study '+j.outcome : 'Evidence '+j.integrity}</small></span>
+          <time>{time(j.created_at)}</time><span>{label(j.status)}<small>{j.integrity === 'verified' ? 'Study '+j.outcome : evidenceState(j)}</small></span>
           <Icon name="right"/>
         </button>)}</div>}
   </div>
@@ -80,12 +81,27 @@ function Desk({api,scope,client}:Session) {
   const job = reading ? record.data : undefined
   const readOnly = scope.capabilities.queue === 'disabled'
   const ready = runnable(scope) && settings?.ready && settings.capacity.available_mib >= settings.capacity.required_mib
-  const access = readOnly ? 'Read-only history' : ready ? 'Execution enabled' : settings ? 'Runs unavailable' : 'Checking tools'
+  const active = job && live(job) ? job : jobs.find(j => live(j) && j.id !== job?.id)
+  // The profile disallows a second job until the active one settles. The
+  // detail poll is faster, so recheck admission as soon as it goes terminal.
+  const [wasActive,track] = useState(false)
+  const rechecking = wasActive && !active
+  const activeId = active?.id
+  useEffect(() => {
+    if (activeId) {track(true);return}
+    if (!wasActive) return
+    let current = true
+    void Promise.all([client.invalidateQueries({queryKey:['profile']}),client.invalidateQueries({queryKey:['jobs']})])
+      .then(() => {if (current) track(false)})
+    return () => {current = false}
+  },[activeId,wasActive,client])
+  const access = readOnly ? 'Read-only history' : active ? 'Job '+active.status :
+    setup.error ? 'Check connection' : rechecking ? 'Checking tools' :
+    ready ? 'Execution enabled' : settings ? 'Runs unavailable' : 'Checking tools'
   const stale = !!(library.error || setup.error || (reading && record.error))
   const blocked = busy || stale || !!problem
-  const active = jobs.find(live)
   const current = settings && library.data && library.data.revision === settings.revision
-  const canReview = ready && !blocked && current && !active
+  const canReview = ready && !blocked && current && !active && !rechecking
   const valid = canReview && review && review.revision === settings?.revision && same(review.profile,settings.profile)
   function focusMain() {
     requestAnimationFrame(() => {main.current?.focus();if (scroll.current) scroll.current.scrollTop = 0})
@@ -149,7 +165,7 @@ function Desk({api,scope,client}:Session) {
         onClick={() => go(selected(job,c))}><span>0{i+1}</span><span>{names[c.case]}<small>{c.summary ? verdict(c):label(c.status)}</small></span></button>)}</>}
     <hr/><p className="vf-label">Recent</p>
     {jobs.slice(0,8).map(j => <button key={j.id} aria-current={j.id === id ? 'page':undefined} onClick={() => go(at(j.id))}>
-      <Icon name="evidence"/><span>{short(j.id)}<small>{label(j.status)} · {j.integrity === 'verified' ? j.outcome : j.integrity}</small></span></button>)}
+      <Icon name="evidence"/><span>{short(j.id)}<small>{label(j.status)}{!live(j) && ' · '+(j.integrity === 'verified' ? j.outcome : j.integrity)}</small></span></button>)}
     <button className="vf-account" onClick={() => show('tools')}><Icon name="workspace"/><span>Local workspace<small>{scope.display_name}</small></span></button>
   </nav>
   return <div className="vf-workbench vf-desk fx rv" data-theme={theme}>
@@ -169,9 +185,9 @@ function Desk({api,scope,client}:Session) {
         <div className="vf-content iv fx-stack">
           <div className="iv-row rv-bar"><span role="status">{busy ? 'Waiting for acknowledgment…':'Local workspace · '+access}</span>
             <button className="iv-link" disabled={busy} onClick={() => void refresh()}>Refresh</button></div>
-          {settings && !ready && <div className="fx-strip">
+          {settings && !ready && !active && !rechecking && !setup.error && <div className="fx-strip">
             {settings.reason ?? scope.reason ?? (readOnly ? 'Select 2 in the Windows launcher to enable execution.' : 'Check tool availability in the Windows launcher.')}
-            <Capacity value={settings.capacity}/></div>}
+            {id !== 'new' && <Capacity value={settings.capacity}/>}</div>}
           {stale && <div role="alert" className="fx-notice">Cached data is stale. Writes locked. Check the workspace, then refresh.</div>}
           {library.error && <Notice error={library.error} retry={library.refetch}/>}
           {setup.error && <Notice error={setup.error} retry={setup.refetch}/>}
@@ -208,7 +224,9 @@ function Desk({api,scope,client}:Session) {
       <button onClick={() => show('tools')}>Tools &amp; access</button>
     </footer>
     {modal === 'menu' && <Overlay mode="menu" label="Explorer" dismiss={() => show(undefined)}>{nav}</Overlay>}
-    {modal === 'search' && <Overlay mode="search" label="Search studies" dismiss={() => show(undefined)}>{historyView}</Overlay>}
+    {modal === 'search' && <Overlay mode="search" label="Search studies" dismiss={() => show(undefined)}>
+      <History jobs={jobs} go={go} newStudy={newStudy} dismiss={() => show(undefined)}/>
+    </Overlay>}
     {modal === 'tools' && <Overlay mode="tools" label="Tools and access" dismiss={() => show(undefined)}>
       <div className="vf-settings iv fx-stack"><Facts rows={[
         ['Workspace',scope.workspace_id],['Release',scope.release_id],['Generation',scope.generation],

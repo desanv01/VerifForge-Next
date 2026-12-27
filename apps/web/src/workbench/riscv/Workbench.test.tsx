@@ -3,7 +3,7 @@ import { createHash, webcrypto } from 'node:crypto'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { RiscvWorkbench } from './Workbench'
-import { canonical, cases, checkJob, mode, programFiles } from './model'
+import { canonical, cases, checkJob, live, mode, programFiles } from './model'
 import type { Artifact, Job, Profile, Slot, Study } from './model'
 import { checkProjection } from './projection'
 import type { Projection, Retirement } from './projection'
@@ -79,7 +79,7 @@ function projection(j:Job,c:Slot,order:number):Projection {
     environment:{assembly_command:c.case === cases[3] ? []:['assemble'],compiler_command:c.case === cases[3] ? []:['link'],
       reference_command:['spike'],object_hash:sha,binary_hash:sha,elf_hash:sha}}
 }
-function setup(options:{job?:Job;records?:Record<string,string>;restored?:boolean;low?:boolean;badPreview?:boolean;lost?:boolean} = {}) {
+function setup(options:{job?:Job;records?:Record<string,string>;restored?:boolean;low?:boolean;badPreview?:boolean;lost?:boolean;profileFails?:boolean} = {}) {
   vi.stubGlobal('crypto',webcrypto)
   vi.stubGlobal('Blob',NodeBlob)
   const workspace = options.restored ? 'restored':origin.workspace_id
@@ -111,7 +111,11 @@ function setup(options:{job?:Job;records?:Record<string,string>;restored?:boolea
       if (options.lost) throw new DOMException('lost','TimeoutError')
       return Response.json(selected)
     }
-    if (url === '/api/riscv/profile') return Response.json({...profile,revision:selected ? 1:0})
+    if (url === '/api/riscv/profile') {
+      if (options.profileFails) return new Response(null,{status:503})
+      const hold = selected && live(selected) ? {ready:false,reason:'Wait for the active four-case job to settle.'} : {}
+      return Response.json({...profile,...hold,revision:selected ? 1:0})
+    }
     if (url === '/api/riscv/jobs') return Response.json({revision:selected ? 1:0,items:selected ? [selected]:[]})
     if (!selected) throw Error('Unexpected request')
     if (url === '/api/riscv/jobs/'+selected.id) return Response.json(selected)
@@ -167,6 +171,34 @@ it('holds stale previews and never submits a changed review',async () => {
   await screen.findByText(/acknowledgment could not be verified/)
   expect(writes).toHaveLength(1)
   expect(screen.queryByText('Approve four cases')).toBeNull()
+})
+it.each([false,true])('rechecks admission immediately on settlement, profile error %s',async profileFails => {
+  const options = {job:job(),profileFails:false}
+  const writes = setup(options)
+  await pair()
+  expect(await screen.findByRole('button',{name:'Cancel job'},{timeout:7000})).toBeEnabled()
+  expect(screen.getByRole('main')).toHaveTextContent('Evidence pending')
+  expect(screen.getByRole('contentinfo')).toHaveTextContent('Job queued')
+  expect(document.body).not.toHaveTextContent(/Runs unavailable|Evidence unavailable/)
+  options.profileFails = profileFails
+  Object.assign(options.job,{status:'cancelled',finished_at:now})
+  // The detail poll must trigger a new profile read before the 15 s profile interval.
+  await waitFor(() => expect(screen.getByRole('contentinfo')).toHaveTextContent(
+    profileFails ? 'Check connection' : 'Execution enabled'),{timeout:7000})
+  expect(document.body).not.toHaveTextContent(/Wait for the active/)
+  await click('PicoRV32 profile')
+  const review = screen.getByRole('button',{name:'Review four cases'})
+  if (profileFails) expect(review).toBeDisabled()
+  else expect(review).toBeEnabled()
+  expect(writes).toEqual([])
+})
+it('focuses the search input and returns to the trigger on close',async () => {
+  setup()
+  await pair()
+  await click('Search studies')
+  expect(document.querySelector('dialog input[type=search]')).toHaveFocus()
+  await click('Close search')
+  expect(screen.getByRole('button',{name:'Search studies'})).toHaveFocus()
 })
 it('recovers lost approval by reading history without retrying execution',async () => {
   const writes = setup({lost:true})

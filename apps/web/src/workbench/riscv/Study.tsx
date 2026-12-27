@@ -7,7 +7,7 @@ import { Notice } from '../execution/common'
 import { label, short } from '../execution/model'
 import type { Client } from '../execution/api'
 import { evidence, file, projection } from './api'
-import { live, names, time } from './model'
+import { evidenceState, live, names, time } from './model'
 import type { CaseName, Job, Slot } from './model'
 import { Evidence, Program, Replays } from './Program'
 import { Retirements } from './Retirements'
@@ -62,7 +62,7 @@ function Overview({job,open}:{job:Job;open:(v:View)=>void}) {
       {job.cases.map((c,i) => <div key={c.case} className="rv-case">
         <div><small>0{i+1} · {label(c.status)}</small><h3>{names[c.case]}</h3>
           <small>{c.parent_attempt_id ? 'From '+short(c.parent_attempt_id) : 'Independent case'}</small></div>
-        <div><strong className={c.summary?.first_divergence ? 'iv-warn':''}>{verdict(c)}</strong>
+        <div><strong className={c.summary?.first_divergence ? 'iv-warn':''}>{live(job) ? 'Verdict pending' : verdict(c)}</strong>
           {c.summary && <p>{c.summary.retired_count} DUT rows · {c.summary.cycles} cycles · {c.summary.wall_time_seconds.toFixed(2)} s</p>}</div>
         <div>{c.summary && <><span>Provenance · {c.summary.provenance}</span><p>Replay · {label(c.summary.replay)}</p></>}</div>
         {c.summary && job.integrity === 'verified' && <button onClick={() => open(selected(job,c))}>Inspect {names[c.case].toLowerCase()}<Icon name="right"/></button>}
@@ -114,7 +114,7 @@ export function Study({api,job,view,open,duplicate,cancel,locked}:Props & {
     <div className="iv-row iv-title"><div><p className="iv-kicker">PicoRV32 / RV32I / Spike · {short(job.id)}</p>
       <div className="iv-headline"><h1>{panel === 'Overview' ? 'Four-case study' : names[slot.case]}</h1>
         <span className="iv-badge">{label(job.status)}</span></div>
-      <p>{time(job.created_at)} · Evidence {job.integrity}{verified && ' · Study '+job.outcome}</p></div>
+      <p>{time(job.created_at)} · {evidenceState(job)}{verified && ' · Study '+job.outcome}</p></div>
       <div className="iv-actions">
         {verified && first && panel !== 'Retirements' && <button className="iv-primary" onClick={() => open(selected(job,first))}>
           First divergence<Icon name="arrow"/></button>}

@@ -1,4 +1,11 @@
 /* The application frame, evidence tables and theme tokens come from the paired workbench. */
+.rv.vf-desk { --rail: 236px; }
+.rv .vf-footer { flex-direction: row; }
+.rv .vf-bar { container: rv-header / inline-size; }
+@container rv-header (max-width: 980px) {
+  .rv .vf-bar .vf-brand { width: auto; }
+  .rv .vf-bar .vf-brand span, .rv .vf-badges, .rv .vf-trigger kbd { display: none; }
+}
 .rv .rv-bar { font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
 .rv .rv-sequence { counter-reset: step; list-style: none; padding: 0; margin: 0; }
 .rv .rv-sequence li, .rv .rv-case {
