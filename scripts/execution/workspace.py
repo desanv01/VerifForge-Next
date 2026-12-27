@@ -202,7 +202,11 @@ def run(args):
             for role in ("db", *ROLES):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
-            return {**({"mode": ws.state["mode"], "restored": bool(ws.state["snapshot"])}
+            details = {}
+            if profile == FIRMWARE:
+                from .firmware import capacity
+                details = {"capacity": capacity(root), "restored": bool(ws.state["snapshot"])}
+            return {**details, **({"mode": ws.state["mode"], "restored": bool(ws.state["snapshot"])}
                        if profile == GUIDED else {}), "workspace": str(root), "workspace_id": ws.owner, "state": ws.state["phase"],
                     "publications": ws.state.get("publications"),
                     "release": ws.release["head"], "roles": roles, "compute": ws.state.get("compute"),

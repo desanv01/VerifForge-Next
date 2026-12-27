@@ -82,6 +82,24 @@ def display(args):
         result = run(args)
         if args.json:
             print(json.dumps(result, sort_keys=True))
+        elif args.action == "firmware-status":
+            versions = result["versions"]
+            capacity = result["capacity"]
+            tools = versions["simulator"]["qualification"]["versions"]
+            print("Firmware MMIO  | ", result["workspace"], " | ", result["state"])
+            print("Release       ", result["release"])
+            print("Simulator     ", result["simulator_image"])
+            print("Validator     ", versions["app"]["profile"]["validator_sha256"])
+            print("Tools         ", "  ".join(f"{name} {value}" for name, value in tools.items()))
+            print("Roles         ", "  ".join(f"{name} {value}" for name, value in result["roles"].items()))
+            print(f'Available      {capacity["available_mib"]} MiB memory, '
+                  f'{result["workspace_free_bytes"]/1024**3:.1f} GiB workspace disk')
+            if result["restored"]:
+                print("Restored history is read-only. Select the original workspace to launch studies.")
+            if capacity["reason"]:
+                print(capacity["reason"])
+            if result.get("publications"):
+                print("Last evidence check", json.dumps(result["publications"]))
         elif args.action in STUDY_ACTIONS and "url" in result:
             from execution.workspace import select as select_study
             profile = for_action(args.action)

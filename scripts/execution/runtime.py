@@ -223,9 +223,10 @@ class StudyRuntime(Runtime):
         if self.profile in (RISCV, FIRMWARE):
             if self.profile == FIRMWARE:
                 from .firmware import capacity
+                available = capacity(self.root)
             else:
                 from .riscv import capacity
-            available = capacity()
+                available = capacity()
             require(not compute or not available["reason"], available["reason"] or "Check study resources.")
         settle = self.profile in (RISCV, FIRMWARE) and not self.state["services"]
         try:
@@ -285,6 +286,12 @@ class StudyRuntime(Runtime):
         writers = "'vf_api','vf_worker'" + (",'vf_guided'" if guided else "")
         require(self.sql(f"SELECT count(*) FROM pg_stat_activity WHERE usename IN ({writers})") == "0",
                 "Study writer still connected.")
+        if self.profile == FIRMWARE:
+            # Only the cold owner can read the complete catalogue with both writers
+            # fenced. Reject schema drift before recovery, login or a new backup.
+            from daily.backup import _census
+            pin = _census(self, fifo_studies=True)["schema_sha256"]
+            require(pin == self.state.get("schema"), "Firmware schema changed. Restore a verified backup.")
         if guided:
             from guided.privacy import verify_roles
             verify_roles(self)

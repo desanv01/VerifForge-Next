@@ -169,3 +169,24 @@ def test_switch_uses_current_backup_and_preserves_evidence_compatibility(tmp_pat
         ws.persist.assert_not_called()
         assert ws.release == old
     ws.stop.assert_called_once_with()
+
+
+def test_custom_workspace_free_space_is_checked(monkeypatch, tmp_path):
+    monkeypatch.setattr(firmware, "host_memory", lambda: dict(reason=None))
+    monkeypatch.setattr(firmware, "cli", lambda *args, **kw: str(4096 * 1024**2))
+    monkeypatch.setattr(firmware, "shutil", SimpleNamespace(disk_usage=lambda path:
+                        SimpleNamespace(free=(1024 if path == tmp_path else 6000) * 1024**2)))
+    assert firmware.capacity()["reason"] is None
+    assert "5 GiB" in firmware.capacity(tmp_path)["reason"]
+
+
+def test_schema_drift_blocks_recovery_before_admin_or_login(monkeypatch):
+    controller = SimpleNamespace(profile=FIRMWARE, state={"schema": "a"*64},
+                                 sql=Mock(return_value="0"), admin=Mock())
+    census = Mock(return_value={"schema_sha256": "b"*64})
+    monkeypatch.setattr(backup, "_census", census)
+    with pytest.raises(Hold, match="schema changed"):
+        StudyRuntime.seal(controller)
+    census.assert_called_once_with(controller, fifo_studies=True)
+    controller.admin.assert_not_called()
+    assert all(" LOGIN" not in call.args[0] for call in controller.sql.call_args_list)

@@ -9,12 +9,13 @@ BASE = "vf-firmware-toolchain:sealed-v1"
 TOOLCHAIN = "sha256:94e9bb0b19d07d2fc8ceb9fa128be74b3dfaa029500e34e9fb0aa3cf02baf112"
 
 
-def capacity():
+def capacity(workspace=None):
     status = host_memory()
-    disk = shutil.disk_usage(HOME.anchor).free // 1048576
+    volumes = [HOME.anchor] if workspace is None else [HOME.anchor, workspace]
+    disk = min(shutil.disk_usage(path).free for path in volumes) // 1048576
     engine = int(cli("info", "--format", "{{.MemTotal}}", step="Read Docker capacity")) // 1048576
     if disk < 5120:
-        status["reason"] = f"Only {disk} MiB disk free. Keep 5 GiB free for installation and recovery."
+        status["reason"] = f"Only {disk} MiB free on the controller or workspace drive. Keep 5 GiB free for installation and recovery."
     elif engine < 2048:
         status["reason"] = f"Docker has {engine} MiB configured. The simulator needs 2 GiB."
     return status
