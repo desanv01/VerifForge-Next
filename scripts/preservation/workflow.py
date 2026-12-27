@@ -85,13 +85,15 @@ class Workflow:
         self.done = []
         self.engine = None
         self.preflight = None
+        self.owns_resources = False
 
     def save(self, name, obj):
         return commit(self.private / (name+".json"),encoded(obj))
 
     def check(self, name, expected, actual):
         self.checks.append(dict(name=name,expected=str(expected),observed=str(actual),match=expected==actual))
-        require(expected==actual,"Verification mismatch")
+        if expected!=actual:
+            raise census.EvidenceMismatch("Verification mismatch")
 
     def availability(self):
         e = self.e
@@ -118,9 +120,11 @@ class Workflow:
 
     def precheck(self):
         self.engine = engine_pin(self.e)
+        require(not self.e.text("volume","ls","-q","--filter","name=^"+self.e.prefix)
+                and not self.e.text("ps","-aq","--filter","label="+self.e.label),"Run collision")
+        self.owns_resources = True
         self.preflight = capacity(self.e,self.root)
         self.tip = digest([self.config,self.engine])
-        require(not self.e.text("volume","ls","-q","--filter","name=^"+self.e.prefix), "Run collision")
         self.save("source-map",dict(self.config,engine=self.engine,
                   volumes={c:[self.e.volume(c+"-"+n) for n in ("db","files")] for c in ("source","a","b","c")}))
         self.save("capture-input-proposal",dict(scope="new disposable fixture only",pin=self.tip,
@@ -300,7 +304,10 @@ class Workflow:
     def publish(self):
         self.mark("Checking final source, rollback and download membership")
         self.sealed()
-        self.verify_backup()
+        try:
+            self.verify_backup()
+        except (ValueError,FileNotFoundError) as error:
+            raise census.EvidenceMismatch("Registered backup changed") from error
         self.check("A before publication",self.rollback,self.cold("a")[1])
         self.check("B before publication",self.final_b,self.cold("b")[1])
         final_cluster = self.snapshots["c"]["database"]["cluster"]
@@ -327,12 +334,15 @@ class Workflow:
         t = time.monotonic()
         require(engine_pin(self.e)==self.engine and self.availability()["ready"],"Changed engine or resources")
         resources = capacity(self.e,self.root)
-        if self.done:
-            self.sealed()
         self.save(stage+"-started",dict(pin=self.tip,resources=resources,started=now()))
         try:
+            if self.done:
+                try:
+                    self.sealed()
+                except (ValueError,FileNotFoundError) as error:
+                    raise census.EvidenceMismatch("Missing or changed sealed capture") from error
             return self.apply(stage,t)
-        except ValueError as exc:
+        except census.EvidenceMismatch as exc:
             if not self.checks or self.checks[-1]["match"]:
                 # Do not echo an SQL exception, connection string, user path or payload.
                 self.checks.append(dict(name=stage+" integrity",expected="Verified records and membership",

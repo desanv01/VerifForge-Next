@@ -158,9 +158,13 @@ _PIN = re.compile("[0-9a-f]{64}")
 _MAX_ROWS = 1024
 
 
+class EvidenceMismatch(ValueError):
+    """Observed catalog or history differs from the admitted witness."""
+
+
 def _require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise EvidenceMismatch(message)
 
 
 def _database(db):

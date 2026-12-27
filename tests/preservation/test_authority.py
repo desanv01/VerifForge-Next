@@ -129,7 +129,7 @@ def test_forged_child_command_cannot_start_work_and_pipe_closes(forgery):
     assert not thread.is_alive() and issues and stop.is_set() and not calls
 
 
-@pytest.mark.parametrize("failure", ["none", "launch", "settlement", "precheck"])
+@pytest.mark.parametrize("failure", ["none", "launch", "settlement", "precheck", "capacity"])
 def test_settlement_before_success(tmp_path, monkeypatch, capsys, failure):
     from scripts.preservation import workflow, engine
 
@@ -146,10 +146,10 @@ def test_settlement_before_success(tmp_path, monkeypatch, capsys, failure):
             raise RuntimeError
 
     def precheck():
-        if failure == "precheck":
+        if failure in ("precheck","capacity"):
             raise RuntimeError
 
-    flow = SimpleNamespace(precheck=precheck, preflight=failure != "precheck", e=SimpleNamespace(settle=settle))
+    flow = SimpleNamespace(precheck=precheck, owns_resources=failure != "precheck", e=SimpleNamespace(settle=settle))
     monkeypatch.setattr(workflow, "Workflow", lambda *_: flow)
     monkeypatch.setattr(engine, "Engine", lambda *_: None)
     monkeypatch.setattr(controller, "launch", launch)
@@ -207,3 +207,13 @@ def test_spawn_without_console_input(tmp_path, startup):
             reader.join(timeout=5)
             if proc.poll() is None:
                 proc.kill()
+
+def test_acknowledgement_survives_missing_final_stage_record(tmp_path):
+    submission = {"guard":"a"*64}
+    (tmp_path/"migration-submission.json").write_bytes(journal.encoded(submission))
+    assert controller.migration_outcome(tmp_path)=="unknown"
+    (tmp_path/"migration-return.json").write_bytes(journal.encoded({
+        "outcome":"acknowledged","request":journal.digest(submission)
+    }))
+    (tmp_path/"migration.json").write_bytes(b"{}")
+    assert controller.migration_outcome(tmp_path)=="acknowledged"

@@ -325,4 +325,4 @@ def validate(snapshot: dict, *, start: str | None = None) -> None:
     revision = snapshot["revision"]
     for name, rows in expected(start or revision, revision).items():
         if snapshot["tables"][name]["records"] != rows:
-            raise ValueError(f"Rehearsal record mismatch in {name}")
+            raise census.EvidenceMismatch(f"Rehearsal record mismatch in {name}")

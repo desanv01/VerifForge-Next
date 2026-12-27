@@ -9,17 +9,17 @@ def verify(before: dict, after: dict, *, target: str) -> None:
     fixtures.validate(before, start=origin)
     census.check(after)
     if target != after["revision"] or target not in (before["revision"], "15"):
-        raise ValueError("Unexpected adoption route")
+        raise census.EvidenceMismatch("Unexpected adoption route")
     if before["database"] != after["database"]:
-        raise ValueError("Physical database identity changed")
+        raise census.EvidenceMismatch("Physical database identity changed")
     for name, table in before["tables"].items():
         if name == "alembic_version" and before["revision"] != target:
             continue
         if after["tables"][name] != table:
-            raise ValueError(f"History changed in {name}")
+            raise census.EvidenceMismatch(f"History changed in {name}")
     for name in after["tables"].keys() - before["tables"].keys():
         if after["tables"][name]["rows"] != 0:
-            raise ValueError(f"New table is populated in {name}")
+            raise census.EvidenceMismatch(f"New table is populated in {name}")
     fixtures.validate(after, start=origin)
 
 

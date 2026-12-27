@@ -91,7 +91,7 @@ def window(pipe, stop, ready, review, dist, identity, writer):
 def migration_outcome(folder):
     """A submission can commit before either the acknowledgment or the final checks."""
     submission = folder / "migration-submission.json"
-    if not os.path.lexists(submission) or os.path.lexists(folder / "migration.json"):
+    if not os.path.lexists(submission):
         return None
     try:
         request = json.loads(read_file(submission, 16384), object_pairs_hook=unique)
@@ -251,6 +251,6 @@ def session(root, base, identity, writer):
                 announce("Preflight held. Check local tools, engine and capacity. No capture approved.")
         launch(root, base, identity, writer, flow)
     finally:
-        if flow and flow.preflight:
+        if flow and flow.owns_resources:
             flow.e.settle()
     print("Session closed",flush=True)

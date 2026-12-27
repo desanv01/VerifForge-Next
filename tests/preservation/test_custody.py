@@ -319,6 +319,7 @@ def test_byte_exact_packet_required_before_clone(rehearsal, monkeypatch, member)
     with pytest.raises(ValueError):
         flow.operate("restore", flow.progress, flow.cancelled)
     restore.assert_not_called()
+    assert flow.checks[-1]["match"] is False
     assert flow.done == ["capture"] and not (flow.private / "restore-completed.json").exists()
 
 
