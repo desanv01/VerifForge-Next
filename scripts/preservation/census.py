@@ -185,13 +185,16 @@ def _identify(observed):
 
 
 # Only fresh C may have the alternative deparse of the 13 literal enum checks.
+# Revoking the upgrade role materializes the 27 implicit owner-only ACLs.
+# This alternative exact catalog is admissible only on migrated B.
+MIGRATED_15 = "228e24c8298fc01e34ef04125b2ba6303b07083b0b1a427da55bc7ad7cfe4812"
 RESTORED_15 = "a7a00453d5f4e40890bc1cc946433ca8179de1c77099f2716b062e57db1758ef"
 
 
-def predicate(revision, database, *, restored=False):
+def predicate(revision, database, *, restored=False, migrated=False):
     _database(database)
     return f"""
-        encode(sha256(convert_to((doc->'schema')::text,'UTF8')),'hex') = '{RESTORED_15 if restored else SCHEMA_PINS[revision]}'
+        encode(sha256(convert_to((doc->'schema')::text,'UTF8')),'hex') = '{RESTORED_15 if restored else MIGRATED_15 if migrated else SCHEMA_PINS[revision]}'
         AND encode(sha256(convert_to((doc->'roles')::text,'UTF8')),'hex') = '{ROLE_PIN}'
         AND (doc->'database')::jsonb = '{json.dumps(database)}'::jsonb
         AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE backend_type='client backend'
@@ -199,13 +202,13 @@ def predicate(revision, database, *, restored=False):
     """
 
 
-def _query(revision, observed, *, restored=False):
+def _query(revision, observed, *, restored=False, migrated=False):
     # Only verified fixed table names are admitted. Recheck both pins and the
     # cluster on the actual repeatable-read session. ON_ERROR_STOP halts psql
     # before touching application tables if the two observations differ.
     checks = f"""
     SELECT 1 / CASE WHEN
-        {predicate(revision, observed["database"], restored=restored)}
+        {predicate(revision, observed["database"], restored=restored, migrated=migrated)}
         THEN 1 ELSE 0 END FROM ({_CATALOG}) AS observed(doc);
     """
     parts = []
@@ -260,17 +263,18 @@ def check(snapshot: dict) -> None:
     _require(keys == [REVISIONS[revision]], "Migration version differs from catalog")
 
 
-def census(sql: Sql, *, restored=False) -> dict:
+def census(sql: Sql, *, restored=False, migrated=False) -> dict:
     """Read a bounded history with the trusted catalog and role profile."""
     observed = inspect_catalog(sql)
-    if restored:
+    if restored or migrated:
+        _require(not (restored and migrated), "Ambiguous catalog")
         _database(observed["database"])
-        _require(fingerprint(observed["schema"]) == RESTORED_15
+        _require(fingerprint(observed["schema"]) == (RESTORED_15 if restored else MIGRATED_15)
                  and fingerprint(observed["roles"]) == ROLE_PIN, "Unexpected logical restore catalog")
         revision = "15"
     else:
         revision = _identify(observed)
-    passed, _, serialized = sql(_query(revision, observed, restored=restored)).strip().partition("\n")
+    passed, _, serialized = sql(_query(revision, observed, restored=restored, migrated=migrated)).strip().partition("\n")
     _require(passed.strip() == "1", "Catalog or session changed")
     tables = json.loads(serialized)
     snapshot = {

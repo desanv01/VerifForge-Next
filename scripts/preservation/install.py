@@ -91,6 +91,20 @@ def launch(revision=None,run_id=None):
     if writer:
         review = files(local_path(root/"review"))
         require("journal.json" in review,"Journal unavailable. Retain the rehearsal.")
+        from .journal import Journal
+        journal = Journal(root/"review",run_id,revision,head,False)
+        journal.recheck()
+        if journal.published:
+            from .capture import metadata
+            from .journal import digest
+            evidence = journal.state["evidence"]
+            receipt = metadata(root/"vault/publish-completed.json")
+            require(receipt["view"]==digest(evidence),"Published evidence differs from the controller.")
+            expected = {"journal.json":review["journal.json"]}
+            for row in evidence["downloads"]:
+                journal.download(row)
+                expected["files/"+row["id"]]=row["sha256"]
+            require(expected==review,"Publication members changed.")
         save(pointer,dict(id=run_id,revision=revision,release=head,phase="stopped",review=review))
     else:
         require(record["review"]==files(local_path(root/"review")),"Unexpected review change.")

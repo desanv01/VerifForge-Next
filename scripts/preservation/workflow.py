@@ -1,6 +1,7 @@
 """One-shot, positively selected synthetic custody chain. No import of user paths."""
 from datetime import UTC, datetime
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -101,9 +102,19 @@ class Workflow:
         reason = "Preflight passed. Requires 8 GiB free storage and 2 GiB available memory."
         if not ready:
             reason = "Check local engine, pinned tools, 8 GiB disk and 2 GiB available memory."
-        return dict(ready=ready,reason=reason,source=e.prefix+"-source-db / files",
-                    destination=e.prefix+" • new verification A, adoption B and recovery C",
-                    pin=self.tip)
+        stage = self.steps[len(self.done)] if len(self.done)<len(self.steps) else "done"
+        source, target = {
+            "capture": ("New synthetic fixture "+self.revision,"source-db and source-files, then sealed archive"),
+            "restore": ("Verified cold archive","a-db and a-files for verification"),
+            "clone": ("Verified cold archive","b-db and b-files for adoption"),
+            "migrate": ("b-db at "+self.revision,"b-db only, transactional upgrade to 15"),
+            "verify": ("b-db at 15","Read-only verification record without upgrade"),
+            "recover": ("b-db and b-files","Registered backup, c-db and c-files"),
+            "publish": ("Retained A, B, C and backup","Read-only report, history and downloads"),
+            "done": ("Verified synthetic copies","Saved read-only history"),
+        }[stage]
+        return dict(ready=ready,reason=reason,source=e.prefix+" / "+source,
+                    destination=e.prefix+" / "+target,pin=self.tip)
 
     def precheck(self):
         self.engine = engine_pin(self.e)
@@ -121,7 +132,13 @@ class Workflow:
         self.progress(text)
 
     def observe(self, db, copy, expected_revision):
-        snapshot = census.census(db.sql,restored=True) if copy=='c' else census.census(db.sql)
+        if copy=="c":
+            snapshot = census.census(db.sql,restored=True)
+        elif copy=="adopted" and self.revision!="15":
+            snapshot = census.census(db.sql,migrated=True)
+            self.summary["B catalog SHA-256"]=census.MIGRATED_15
+        else:
+            snapshot = census.census(db.sql)
         require(snapshot["revision"] == expected_revision,"Unexpected revision")
         fixtures.validate(snapshot,start=self.revision)
         witness = readback.independent(db.sql,self.art)
@@ -201,7 +218,17 @@ class Workflow:
                 self.mark("Locking B and applying the reviewed transaction")
                 guard = adopt.transaction_guard_sql(self.revision,database=before["database"],
                         epoch=db.sql("SELECT extract(epoch FROM pg_postmaster_start_time())::text"))
-                db.migrate("15",guard=guard)
+                self.mark("Authorizing the locked B transaction")
+                request = self.save("migration-submission",dict(target="b",source=self.revision,
+                                    guard=sha(guard.encode()),pin=self.tip,time=now()))
+                try:
+                    db.migrate("15",guard=guard)
+                except Exception:
+                    self.save("migration-return",dict(outcome="unknown",request=request,time=now()))
+                    raise
+                self.save("migration-return",dict(outcome="acknowledged",request=request,time=now()))
+                db.prove_withdrawal()
+                self.summary["Upgrade role"]="Created, used and withdrawn in one transaction"
             self.progress("Checking the committed schema, all prior rows and quarantine")
             after = self.observe(db,"adopted","15")
             compare.verify(before,after,target="15")
@@ -217,12 +244,13 @@ class Workflow:
         e = self.e
         after = self.snapshots["adopted"]
         with e.database("b",readonly=True) as db:
-            compare.verify(after,census.census(db.sql),target="15")
+            compare.verify(after,census.census(db.sql,**({"migrated":True} if self.revision!="15" else {})),target="15")
             dump = e.call("exec",db.cid,"pg_dump","-Fc","--schema=public","--no-owner","--no-privileges",
                           "-U","postgres","-d","veriforge",timeout=120)
-            compare.verify(after,census.census(db.sql),target="15")
+            compare.verify(after,census.census(db.sql,**({"migrated":True} if self.revision!="15" else {})),target="15")
         files = self.cold("b")[0]
-        _, members = capture.inventory(files)
+        b_files, members = capture.inventory(files)
+        self.final_b = digest(b_files)
         backup = self.private/"backup"
         backup.mkdir()
         index = {"database":commit(backup/"database.dump",dump),
@@ -230,6 +258,7 @@ class Workflow:
                  "source":digest(after),"run":e.prefix,"engine":self.engine}
         key = commit(backup/"index.json",encoded(index))
         registration = self.save("backup-registration",dict(pin=key))
+        self.backup_registration,self.backup_index = registration,key
         self.mark("Rechecking backup and restoring a fresh logical cluster C")
         require(sha(read_file(backup/"index.json",4096))==key
                 and sha(read_file(self.private/"backup-registration.json",4096))==registration,"Registration mismatch")
@@ -258,9 +287,22 @@ class Workflow:
         self.summary["B backup"]=key
         self.summary["Recovery"]="Fresh C verified with separate cluster identity"
 
+    def verify_backup(self):
+        backup = self.private/"backup"
+        raw = read_file(backup/"index.json",4096)
+        require(sha(read_file(self.private/"backup-registration.json",4096))==self.backup_registration
+                and sha(raw)==self.backup_index,"Backup registration changed")
+        index = json.loads(raw)
+        require(sha(read_file(backup/"database.dump",16*1024**2))==index["database"]
+                and sha(read_file(backup/"members.zip",16*1024**2))==index["files"],
+                "Backup contents changed")
+
     def publish(self):
         self.mark("Checking final source, rollback and download membership")
         self.sealed()
+        self.verify_backup()
+        self.check("A before publication",self.rollback,self.cold("a")[1])
+        self.check("B before publication",self.final_b,self.cold("b")[1])
         final_cluster = self.snapshots["c"]["database"]["cluster"]
         self.check("C before publication",self.final_c,capture.observe(self.e,"c",final_cluster,self.art)[1])
         self.check("Source after recovery",self.inventory,self.cold("source")[1])
@@ -273,6 +315,7 @@ class Workflow:
         report = dict(self.config,scope="Rehearsal only",execution="completed",integrity="match",
                       adoption="inconclusive",decision="defer",checks=self.checks,summary=self.summary,
                       previous=self.tip,results={k:digest(v) for k,v in self.snapshots.items()})
+        self.mark("Registering matched rehearsal downloads")
         result = readback.publish(self.public/"files",report,compare.project(final),self.members)
         self.save("preservation",report)
         return result
@@ -287,6 +330,17 @@ class Workflow:
         if self.done:
             self.sealed()
         self.save(stage+"-started",dict(pin=self.tip,resources=resources,started=now()))
+        try:
+            return self.apply(stage,t)
+        except ValueError as exc:
+            if not self.checks or self.checks[-1]["match"]:
+                # Do not echo an SQL exception, connection string, user path or payload.
+                self.checks.append(dict(name=stage+" integrity",expected="Verified records and membership",
+                                        observed="Verification refused",match=False))
+            self.save(stage+"-refusal",dict(step=stage,reason=type(exc).__name__,checks=self.checks))
+            raise
+
+    def apply(self,stage,t):
         extra = {}
         if stage=="capture":
             self.capture()
@@ -302,7 +356,9 @@ class Workflow:
         view.pop("investigations")
         view.update(extra)
         view.update(summary=self.summary.copy(),checks=self.checks.copy())
-        self.tip = self.save(stage+"-completed",dict(previous=self.tip,view=digest(view),
+        custody = {k:getattr(self,k) for k in ("receipt","archive","inventory","rollback","before_b",
+                   "after_b","final_b","final_c","backup_index","backup_registration") if hasattr(self,k)}
+        self.tip = self.save(stage+"-completed",dict(previous=self.tip,view=digest(view),custody=custody,
                              elapsed=round(time.monotonic()-t,3),completed=now()))
         self.done.append(stage)
         return view

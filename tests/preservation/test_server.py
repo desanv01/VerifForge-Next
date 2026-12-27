@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import json
+import multiprocessing
 import os
 import threading
 import time
@@ -11,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from scripts.preservation import journal, server
+from scripts.preservation import controller, fixtures, journal, readback, server
 
 
 def uid():
@@ -19,7 +20,7 @@ def uid():
 
 
 class Rehearsal:
-    def __init__(self, tmp_path, revision):
+    def __init__(self, tmp_path, revision, monkeypatch):
         self.root = tmp_path / "journal"
         self.root.mkdir()
         self.dist = tmp_path / "dist"
@@ -28,7 +29,13 @@ class Rehearsal:
         (self.dist / "assets/index-x.js").write_text("console.log(1)")
         (self.dist / "assets/extra.js").write_text("not referenced")
         self.events = []
+        monkeypatch.setattr(controller, "announce", self.events.append)
         self.calls = []
+        self.done = []
+        self.tip = "a" * 64
+        self.private = tmp_path / "vault"
+        self.private.mkdir()
+        self.checks = []
         self.inputs = dict(source="fixture", destination="rehearsal", pin="a" * 64, ready=True, reason="")
         self.identity = ("run-abc", revision, "b" * 40)
         self.open(True)
@@ -37,36 +44,48 @@ class Rehearsal:
         self.tab = uid()
         self.auth = {}
         log = journal.Journal(self.root, *self.identity, writer)
-        self.c = server.Controller(log, writer, self.run, lambda: self.inputs, self.events.append)
+        self.steps = log.stages
+        host, self.pipe = multiprocessing.Pipe()
+        self.stop = threading.Event()
+        self.issues = []
+        self.broker = threading.Thread(target=controller.broker, args=(
+            host, self.stop, self.identity, self if writer else None, self.issues))
+        self.broker.start()
+        remote = controller.Remote(self.pipe, self.stop)
+        self.c = server.Controller(log, writer, remote.operate, remote.available, self.events.append, remote)
         self.api = server.Server(self.c, self.dist)
         self.thread = threading.Thread(target=self.api.serve_forever, args=(0.01,))
         self.thread.start()
 
     def close(self):
+        if self.stop.is_set():
+            return
         self.api.shutdown()
         self.api.server_close()
         self.thread.join(timeout=3)
-        assert not self.thread.is_alive()
+        self.stop.set()
+        self.pipe.close()
+        self.broker.join(timeout=3)
+        assert not self.thread.is_alive() and not self.broker.is_alive() and not self.issues
 
-    def run(self, stage, progress, cancelled):
+    def availability(self):
+        return self.inputs
+
+    def save(self, name, value):
+        with (self.private / (name + ".json")).open("xb") as stream:
+            stream.write(journal.encoded(value))
+
+    def operate(self, stage, progress, cancelled):
         self.calls.append(stage)
         progress("Inspecting fixture")
         assert not cancelled()
+        self.done.append(stage)
+        self.checks.append(dict(name="artifacts", expected="7", observed="7", match=True))
+        result = dict(checks=self.checks)
         if stage == "publish":
-            (self.root / "files").mkdir()
-            content = b'{"ok":true}'
-            downloads, investigations = [], []
-            for slug in ("report", "parent", "child"):
-                (self.root / "files" / slug).write_bytes(content)
-                name = "run.json" if slug == "report" else f"{slug}.json"
-                downloads.append(dict(id=slug, name=name, size=len(content),
-                                      sha256=hashlib.sha256(content).hexdigest()))
-                if slug != "report":
-                    investigations.append(dict(id="one", version=slug, project="study",
-                                               parent="parent" if slug == "child" else "",
-                                               artifacts=[slug], sha256="e" * 64))
-            return dict(downloads=downloads, investigations=investigations)
-        return dict(checks=[dict(name="artifacts", expected="3", observed="3", match=True)])
+            result.update(readback.publish(self.root / "files", {"ok": True},
+                                           {"investigations": fixtures.history()}, fixtures.artifacts()))
+        return result
 
     def request(self, path, body=None, *, headers=None, status=200, static=False, raw=False):
         conn = http.client.HTTPConnection("127.0.0.1", self.api.server_port, timeout=4)
@@ -99,7 +118,7 @@ class Rehearsal:
         assert grant.pop("digest") == journal.digest(grant)
         label, stage, approval = self.events[-1].split()
         assert label == "Approve" and stage == grant["stage"]
-        return dict(operationId=uid(), previewId=grant["previewId"], approval=approval)
+        return dict(operationId=grant["operationId"], previewId=grant["previewId"], approval=approval)
 
     def settle(self):
         self.c.worker.join(timeout=3)
@@ -108,8 +127,8 @@ class Rehearsal:
 
 
 @pytest.fixture
-def app(tmp_path, request):
-    instance = Rehearsal(tmp_path, getattr(request, "param", "13"))
+def app(tmp_path, request, monkeypatch):
+    instance = Rehearsal(tmp_path, getattr(request, "param", "13"), monkeypatch)
     try:
         yield instance
     finally:
@@ -168,28 +187,32 @@ def test_separate_grants_publication_and_reopen(app):
     app.close()
     app.open(False)
     readonly = app.pair()
-    assert not readonly["writer"] and readonly["state"] == state
+    assert not readonly["writer"] and not readonly["state"]["availability"]["ready"]
+    assert readonly["state"] == {**state, "availability": readonly["state"]["availability"]}
     for route in ("/approve", "/cancel", "/preview"):
         app.request(route, {}, status=403)
-    headers, data = app.request("/downloads/report", raw=True)
-    assert data == b'{"ok":true}'
-    assert headers["Content-Disposition"] == 'attachment; filename="run.json"'
+    report = hashlib.sha256(b"preservation.json").hexdigest()
+    route = "/downloads/" + report
+    headers, data = app.request(route, raw=True)
+    assert json.loads(data)["ok"]
+    assert headers["Content-Disposition"] == 'attachment; filename="preservation.json"'
     assert headers["ETag"] == '"' + hashlib.sha256(data).hexdigest() + '"'
-    app.request("/downloads/report", headers={"If-Match": '"wrong"'}, status=412)
-    app.request("/downloads/report", headers={"If-None-Match": headers["ETag"]}, status=304, raw=True)
+    app.request(route, headers={"If-Match": '"wrong"'}, status=412)
+    app.request(route, headers={"If-None-Match": headers["ETag"]}, status=304, raw=True)
     app.request("/downloads/../journal.json", status=404)
     app.request("/downloads/REPORT", status=404)
-    for slug in ("parent", "child"):
-        assert app.request(f"/versions/{slug}/downloads/{slug}", raw=True)[1] == data
+    for version, other in (("parent", "child"), ("child", "parent")):
+        path = version + "/stimulus.txt"
+        slug = hashlib.sha256(path.encode()).hexdigest()
+        assert app.request(f"/versions/{version}/downloads/{slug}", raw=True)[1] == fixtures.artifacts()[path]
         app.request(f"/downloads/{slug}", status=404)
-        app.request(f"/versions/{slug}/downloads/report", status=404)
-    app.request("/versions/parent/downloads/child", status=404)
-    app.request("/versions/child/downloads/parent", status=404)
+        app.request(f"/versions/{version}/downloads/{report}", status=404)
+        app.request(f"/versions/{other}/downloads/{slug}", status=404)
     app.request("/unpair", {})
-    app.request("/downloads/report", status=401)
+    app.request(route, status=401)
     app.pair()
-    (app.root / "files/report").write_bytes(b'{"ok":null}')
-    app.request("/downloads/report", status=409)
+    (app.root / "files" / report).write_bytes(b'{"ok":null}')
+    app.request(route, status=409)
     app.request("/state", status=401)
 
 
@@ -204,7 +227,7 @@ def test_preview_replacement_and_change_of_source(app):
     new = app.preview()
     app.request("/approve", old, status=409)
     app.request("/approve", {**new, "approval": old["approval"]}, status=403)
-    app.c.preview = (*app.c.preview[:2], 0)
+    app.c.preview = (app.c.preview[0], 0)
     app.request("/approve", new, status=409)
     new = app.preview()
     app.inputs["pin"] = "c" * 64
@@ -260,6 +283,8 @@ def test_committed_result_survives_cancellation(app):
     final = app.settle()
     assert final["operations"][0]["execution"] == "completed"
     assert final["evidence"]["summary"]["commit"] == "observed"
+    assert final["nextStage"] is None and "hold" in final["operations"][0]["error"]
+    app.request("/preview", dict(stage="restore", generation=final["generation"]), status=409)
 
 
 @pytest.mark.parametrize("mode", ["mismatch", "failed", "timeout", "unreviewed"])
@@ -319,6 +344,42 @@ def test_changed_journal_blocks_live_approval(app):
     (app.root / "journal.json").write_bytes(b"{}")
     app.request("/approve", body, status=503)
     assert not app.calls
+
+
+@pytest.mark.parametrize("outcome", ["lost", "unknown", "acknowledged", "crossed"])
+def test_interrupted_migration_never_retried_or_misclassified_as_cancelled(app, outcome):
+    app.pair()
+    for _ in range(3):
+        app.request("/approve", app.preview())
+        app.settle()
+    submitted, release = threading.Event(), threading.Event()
+
+    def migrate(stage, progress, cancelled):
+        assert stage == "migrate"
+        submission = {"target": "b", "pin": app.tip}
+        app.save("migration-submission", submission)
+        submitted.set()
+        assert release.wait(timeout=3) and cancelled()
+        if outcome != "lost":
+            app.save("migration-return", {
+                "outcome": "unknown" if outcome == "unknown" else "acknowledged",
+                "request": journal.digest(submission) if outcome != "crossed" else "a" * 64,
+            })
+        raise RuntimeError("private message")
+
+    app.operate = migrate
+    body = app.preview()
+    app.request("/approve", body)
+    assert submitted.wait(timeout=3)
+    app.request("/cancel", {"operationId": body["operationId"]})
+    release.set()
+    state = app.settle()
+    last = state["operations"][-1]
+    assert last["execution"] == "interrupted" and state["nextStage"] is None
+    assert "private message" not in str(state)
+    assert ("committed" if outcome == "acknowledged" else "unknown") in last["error"]
+    assert app.request("/approve", body) == state
+    app.request("/preview", dict(stage="migrate", generation=state["generation"]), status=409)
 
 
 def test_partial_publication_hidden(app):

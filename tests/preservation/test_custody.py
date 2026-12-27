@@ -238,6 +238,20 @@ def test_migrator_sends_only_frozen_sources_plus_guard(isolated, monkeypatch):
     assert unpack(sent.kwargs["data"]) == {**unpack(isolated.bundle), "guard.sql": guard.encode()}
 
 
+def test_withdrawal_requires_positive_evidence_from_the_database(isolated):
+    db = engine.Database(isolated, "1" * 64)
+    db.sql = Mock(side_effect=["withdrawn", "", "retained", RuntimeError("disconnected")])
+    db.prove_withdrawal()
+    query, = db.sql.call_args.args
+    assert "pg_roles" in query and "SET LOCAL ROLE vf_upgrade" in query
+    with pytest.raises(ValueError):
+        db.prove_withdrawal()
+    with pytest.raises(ValueError):
+        db.prove_withdrawal()
+    with pytest.raises(RuntimeError, match="disconnected"):
+        db.prove_withdrawal()
+
+
 def snapshot(start, revision):
     return {
         "revision": revision, "database": dict(name="veriforge", server="160013", cluster=CLUSTER,
@@ -346,8 +360,12 @@ def test_adoption_only_on_b_and_no_upgrade_at_15(rehearsal, start, monkeypatch):
     flow.e.database.assert_called_once_with("b", readonly=start == "15")
     if start == "15":
         db.migrate.assert_not_called()
+        assert not (flow.private / "migration-submission.json").exists()
+        assert not (flow.private / "migration-return.json").exists()
     else:
         assert db.migrate.call_count == 1 and db.migrate.call_args.args == ("15",)
+        db.prove_withdrawal.assert_called_once_with()
+        assert json.loads((flow.private / "migration-return.json").read_bytes())["outcome"] == "acknowledged"
         guard = db.migrate.call_args.kwargs["guard"]
         assert CLUSTER in guard and "1798765432.456789" in guard and census.SCHEMA_PINS[start] in guard
     receipt = json.loads((flow.private / "migration.json").read_bytes())
@@ -355,7 +373,7 @@ def test_adoption_only_on_b_and_no_upgrade_at_15(rehearsal, start, monkeypatch):
     assert receipt["action"] == ("no-op" if start == "15" else "upgrade")
 
 
-def test_changed_storage_or_revision_and_failed_transaction(rehearsal, monkeypatch):
+def test_changed_storage_or_revision_prevents_submission(rehearsal, monkeypatch):
     flow = rehearsal("14")
     db = adoption(flow)
     flow.cold.return_value = (b"", "2" * 64, 6)
@@ -363,14 +381,67 @@ def test_changed_storage_or_revision_and_failed_transaction(rehearsal, monkeypat
         flow.adopt(True)
     flow.e.database.assert_not_called()
     flow.cold.return_value = (b"", flow.before_b, 6)
-    monkeypatch.setattr(census, "census", Mock(side_effect=[snapshot("13", "13"), flow.snapshots["b"]]))
+    monkeypatch.setattr(census, "census", Mock(return_value=snapshot("13", "13")))
     with pytest.raises(ValueError):
         flow.adopt(True)
     db.migrate.assert_not_called()
-    db.migrate.side_effect = RuntimeError("no acknowledgement")
-    with pytest.raises(RuntimeError, match="no acknowledgement"):
+    assert not (flow.private / "migration-submission.json").exists()
+
+
+def test_cancellation_after_guard_preparation_stops_submission(rehearsal, monkeypatch):
+    flow = rehearsal("14")
+    db = adoption(flow)
+    monkeypatch.setattr(census, "census", Mock(return_value=flow.snapshots["b"]))
+    flow.cancelled = lambda: db.sql.called
+    with pytest.raises(InterruptedError):
         flow.adopt(True)
+    db.migrate.assert_not_called()
+    assert not (flow.private / "migration-submission.json").exists()
+
+
+@pytest.mark.parametrize("fault", ["lost-ack", "withdrawal", "verification"])
+def test_migration_acknowledgement_survives_later_failures(rehearsal, monkeypatch, fault):
+    flow = rehearsal("14")
+    db = adoption(flow)
+    flow.done = ["capture", "restore", "clone"]
+    flow.sealed = Mock()
+    before = flow.snapshots["b"]
+    submission, result = flow.private / "migration-submission.json", flow.private / "migration-return.json"
+
+    def migrate(target, *, guard):
+        request = json.loads(submission.read_bytes())
+        assert target == "15" and request["target"] == "b" and request["source"] == "14"
+        assert request["pin"] == flow.tip and request["guard"] == sha(guard.encode())
+        assert not result.exists()
+        if fault == "lost-ack":
+            raise TimeoutError("lost-ack")
+
+    def withdrawal():
+        assert json.loads(result.read_bytes())["outcome"] == "acknowledged"
+        if fault == "withdrawal":
+            raise RuntimeError("withdrawal")
+
+    db.migrate.side_effect = migrate
+    db.prove_withdrawal.side_effect = withdrawal
+    observed = Mock(side_effect=[before, ValueError("verification")])
+    monkeypatch.setattr(census, "census", observed)
+    original = flow.tip
+    with pytest.raises((TimeoutError, RuntimeError, ValueError), match=fault):
+        flow.operate("migrate", flow.progress, flow.cancelled)
+    receipt = result.read_bytes()
+    returned = json.loads(receipt)
+    assert returned["outcome"] == ("unknown" if fault == "lost-ack" else "acknowledged")
+    assert returned["request"] == sha(submission.read_bytes())
+    assert observed.call_count == (2 if fault == "verification" else 1)
+    if fault != "lost-ack":
+        db.prove_withdrawal.assert_called_once_with()
+    assert flow.tip == original and "migrate" not in flow.done
+    assert not (flow.private / "migrate-completed.json").exists()
+    # Even a direct retry cannot overwrite a started attempt or resubmit it.
+    with pytest.raises(FileExistsError):
+        flow.operate("migrate", flow.progress, flow.cancelled)
     assert db.migrate.call_count == 1
+    assert result.read_bytes() == receipt
     assert "adopted" not in flow.snapshots and not (flow.private / "migration.json").exists()
 
 
@@ -384,18 +455,24 @@ def test_logical_copy_may_only_change_cluster_and_oid():
     assert original["database"]["cluster"] == CLUSTER
 
 
-@pytest.mark.parametrize("fault", [
-    "same-cluster", "occupied", "database.dump", "members.zip", "index.json", "backup-registration.json", None,
-])
-def test_recovery_requires_fresh_c_and_byte_exact_backup(rehearsal, monkeypatch, fault):
-    flow = rehearsal("15")
+def prepare_recovery(flow, monkeypatch, fault=None):
     after = flow.snapshots["adopted"] = snapshot("15", "15")
     restored = snapshot("15", "15")
     restored["database"]["cluster"] = "8234567890123456789"
-    flow.rollback = flow.after_b = "b" * 64
-    flow.cold = Mock(return_value=(b"files", flow.after_b, 6))
-    monkeypatch.setattr(capture, "inventory", lambda raw: ({}, flow.art))
-    monkeypatch.setattr(capture, "observe", Mock(return_value=(b"files", "c" * 64, 6)))
+
+    def stopped(name):
+        # B's inventory after reopening to dump differs from its pre-dump image.
+        return name.encode(), sha(json.dumps({"copy": name}, separators=(",", ":")).encode()), 6
+
+    flow.inventory = stopped("source")[1]
+    flow.rollback = stopped("a")[1]
+    flow.after_b = stopped("b-before-dump")[1]
+    def cold(name):
+        return stopped("b-before-dump" if name == "b" and not flow.e.call.called else name)
+
+    flow.cold = Mock(side_effect=cold)
+    monkeypatch.setattr(capture, "inventory", lambda raw: ({"copy": raw.decode()}, flow.art))
+    monkeypatch.setattr(capture, "observe", Mock(return_value=stopped("c")))
     write = Mock()
     monkeypatch.setattr(capture, "write_files", write)
     observe = Mock(side_effect=[after, after, restored])
@@ -413,6 +490,15 @@ def test_recovery_requires_fresh_c_and_byte_exact_backup(rehearsal, monkeypatch,
     c.sql.side_effect = inspect
     flow.e.database = Mock(side_effect=[nullcontext(b), nullcontext(c)])
     flow.e.call = Mock(return_value=b"synthetic dump")
+    return write, observe, b, c
+
+
+@pytest.mark.parametrize("fault", [
+    "same-cluster", "occupied", "database.dump", "members.zip", "index.json", "backup-registration.json", None,
+])
+def test_recovery_requires_fresh_c_and_byte_exact_backup(rehearsal, monkeypatch, fault):
+    flow = rehearsal("15")
+    write, observe, b, c = prepare_recovery(flow, monkeypatch, fault)
 
     def substitute(path, limit):
         data = journal.read_file(path, limit)
@@ -428,6 +514,9 @@ def test_recovery_requires_fresh_c_and_byte_exact_backup(rehearsal, monkeypatch,
         assert observe.call_args_list == [call(b.sql), call(b.sql), call(c.sql, restored=True)]
         assert flow.summary["C catalog SHA-256"] == census.RESTORED_15
         assert flow.members == flow.art
+        assert flow.backup_registration == sha((flow.private / "backup-registration.json").read_bytes())
+        assert flow.backup_index == sha((flow.private / "backup/index.json").read_bytes())
+        assert flow.final_b == sha(b'{"copy":"b"}') and flow.final_b != flow.after_b
         return
     with pytest.raises(ValueError):
         flow.recover()
@@ -506,14 +595,9 @@ def publication(rehearsal, monkeypatch):
     flow = rehearsal("15")
     flow.done = list(flow.steps[:-1])
     flow.snapshots["source"] = snapshot("15", "15")
-    flow.snapshots["c"] = snapshot("15", "15")
-    flow.snapshots["c"]["database"]["cluster"] = "8234567890123456789"
-    flow.members = fixtures.artifacts()
     flow.sealed = Mock()
-    flow.inventory, flow.final_c = "a" * 64, "c" * 64
-    flow.rollback = "d" * 64
-    flow.cold = Mock(side_effect=lambda copy: (b"", flow.rollback if copy == "a" else flow.inventory, 6))
-    monkeypatch.setattr(capture, "observe", Mock(return_value=(b"", flow.final_c, 6)))
+    prepare_recovery(flow, monkeypatch)
+    flow.recover()
     return flow
 
 
@@ -543,7 +627,11 @@ def test_publish_only_checked_artifacts_and_scoped_report(publication):
     flow = publication
     result = flow.operate("publish", flow.progress, flow.cancelled)
     assert flow.done == list(flow.steps)
-    assert sha((flow.private / "publish-completed.json").read_bytes()) == flow.tip
+    receipt = (flow.private / "publish-completed.json").read_bytes()
+    assert sha(receipt) == flow.tip
+    custody = json.loads(receipt)["custody"]
+    for key in ("inventory", "rollback", "final_b", "final_c", "backup_registration", "backup_index"):
+        assert custody[key] == getattr(flow, key)
     journal.check_evidence(result, published=True)
     files = flow.public / "files"
     items = result["downloads"]
@@ -567,14 +655,49 @@ def test_publish_only_checked_artifacts_and_scoped_report(publication):
             assert bundle.read(name) == value
 
 
-@pytest.mark.parametrize("fault", ["source", "c", "client"])
+def test_cancellation_before_download_registration_leaves_no_publication(publication):
+    flow = publication
+    with pytest.raises(InterruptedError):
+        flow.operate("publish", flow.progress, lambda: (flow.private / "comparison.json").exists())
+    assert "publish" not in flow.done and not (flow.public / "files").exists()
+    assert not (flow.private / "preservation.json").exists()
+
+
+def test_backup_contents_use_the_exact_authenticated_index(publication, monkeypatch):
+    flow = publication
+    backup = flow.private / "backup"
+    path = backup / "index.json"
+    pinned = path.read_bytes()
+    dump = b"changed after recovery"
+    (backup / "database.dump").write_bytes(dump)
+    altered = json.dumps({**json.loads(pinned), "database": sha(dump)}).encode()
+    reads = iter((pinned, altered))
+
+    def substitute(file, limit):
+        return next(reads) if file == path else journal.read_file(file, limit)
+
+    monkeypatch.setattr(workflow, "read_file", substitute)
+    monkeypatch.setattr(capture, "read_file", substitute)
+    with pytest.raises(ValueError):
+        flow.publish()
+    assert not (flow.public / "files").exists()
+
+
+@pytest.mark.parametrize("fault", [
+    "source", "a", "b", "c", "client", "backup-registration.json",
+    "backup/index.json", "backup/database.dump", "backup/members.zip",
+])
 def test_drift_blocks_publication(publication, fault):
     flow = publication
     current = flow.cold.side_effect
     flow.cold.side_effect = lambda copy: (b"", "changed", 6) if copy == fault else current(copy)
     if fault == "c":
         capture.observe.return_value = (b"", "changed", 6)
+    if fault.startswith("backup"):
+        path = flow.private / fault
+        path.write_bytes(path.read_bytes() + b"\n")
     flow.e.text.return_value = "owned" if fault == "client" else ""
     with pytest.raises(ValueError):
-        flow.publish()
+        flow.operate("publish", flow.progress, flow.cancelled)
+    assert "publish" not in flow.done and not (flow.private / "publish-completed.json").exists()
     assert not (flow.public / "files").exists() and not (flow.private / "preservation.json").exists()

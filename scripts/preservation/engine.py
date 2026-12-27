@@ -46,9 +46,22 @@ with engine.begin() as connection:
     guard=open('guard.sql',encoding='utf-8').read()
     if guard:
         connection.exec_driver_sql(guard,execution_options={"no_parameters":True})
+        connection.exec_driver_sql("CREATE ROLE vf_upgrade NOLOGIN")
+        connection.exec_driver_sql("GRANT CREATE ON SCHEMA public TO vf_upgrade")
+        connection.exec_driver_sql("GRANT SELECT, UPDATE ON alembic_version TO vf_upgrade")
+        connection.exec_driver_sql("GRANT REFERENCES ON ALL TABLES IN SCHEMA public TO vf_upgrade")
+        connection.exec_driver_sql("SET LOCAL ROLE vf_upgrade")
+        if connection.exec_driver_sql("SELECT current_user").scalar_one()!="vf_upgrade":
+            raise RuntimeError('Missing upgrade role')
     cfg=config.Config('alembic.ini')
     cfg.attributes['connection']=connection
     command.upgrade(cfg,sys.argv[1])
+    if guard:
+        connection.exec_driver_sql("RESET ROLE")
+        connection.exec_driver_sql("REASSIGN OWNED BY vf_upgrade TO postgres")
+        connection.exec_driver_sql("REVOKE CREATE ON SCHEMA public FROM vf_upgrade")
+        connection.exec_driver_sql("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM vf_upgrade")
+        connection.exec_driver_sql("DROP ROLE vf_upgrade")
 """
 
 
@@ -133,6 +146,34 @@ class Engine:
                     and row.get("Mountpoint","").endswith("/"+name+"/_data")
                     and row["Labels"].get(LABEL) == self.prefix[5:], "Unowned volume")
 
+    def settle(self):
+        """Reconcile after any CLI timeout. A label by itself never authorizes stopping a client."""
+        clients = self.text("ps","-aq","--no-trunc","--filter","label="+self.label).splitlines()
+        for cid in clients:
+            require(re.fullmatch("[a-f0-9]{64}",cid),"Ambiguous client")
+            fmt = '{{.Image}} {{.HostConfig.NetworkMode}} {{index .Config.Labels "org.veriforge.rehearsal"}}'
+            image,network,owner = self.text("inspect","--format",fmt,cid).split()
+            require(image in (self.pg,self.tools) and network=="none" and owner==self.prefix[5:],
+                    "Client identity changed")
+            mounts = json.loads(self.text("inspect","--format","{{json .Mounts}}",cid))
+            for v in mounts:
+                if v["Type"]=="tmpfs":
+                    continue
+                require(v["Type"]=="volume" and (v["Name"].startswith(self.prefix+"-")
+                        or re.fullmatch("[a-f0-9]{64}",v["Name"])), "Unexpected mount")
+            self.text("stop","-t","45",cid,timeout=70)
+        expected = {self.volume(c+"-"+n) for c in ("source","a","b","c") for n in ("db","files")}
+        owned = self.text("volume","ls","-q","--filter","label="+self.label).splitlines()
+        require(set(owned)<=expected,"Unexpected volume")
+        if owned:
+            self.check(*owned)
+        for _ in range(8):
+            if not self.text("ps","-aq","--filter","label="+self.label) and (
+                not owned or not self.text("ps","-aq",*(s for n in owned for s in ("--filter","volume="+n)))):
+                return
+            time.sleep(.5)
+        raise RuntimeError("Owned storage remains in use")
+
     @contextmanager
     def database(self, copy, *, fresh=False, readonly=False):
         db = self.create(copy+"-db") if fresh else self.volume(copy+"-db")
@@ -179,6 +220,26 @@ class Database:
     def sql(self, statement, db="veriforge"):
         return self.engine.text("exec","-i",self.cid,"psql","-X","-qAt","-v","ON_ERROR_STOP=1",
                                 "-U","postgres","-d",db,data=statement.encode(),timeout=110)
+
+    def prove_withdrawal(self):
+        # PostgreSQL must deny a real attempt to use the consumed role, even
+        # from the privileged bootstrap connection. A transport error is not a denial.
+        result = self.sql("""
+            DO $check$
+            BEGIN
+                IF EXISTS(SELECT FROM pg_roles WHERE rolname='vf_upgrade') THEN
+                    RAISE EXCEPTION 'Writer retained';
+                END IF;
+                BEGIN
+                    EXECUTE 'SET LOCAL ROLE vf_upgrade';
+                    RAISE EXCEPTION 'Writer usable';
+                EXCEPTION WHEN invalid_parameter_value OR undefined_object THEN
+                    NULL;
+                END;
+            END $check$;
+            SELECT 'withdrawn';
+        """)
+        require(result=="withdrawn","Upgrade role not revoked")
 
     def migrate(self, revision, *, guard=''):
         e = self.engine

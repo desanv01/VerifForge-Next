@@ -125,8 +125,7 @@ export function useController() {
   function approve(approval: string) {
     if (!session?.writer || stale || busy || !preview || preview.generation !== session.state.generation ||
         preview.stage !== session.state.nextStage || Date.parse(preview.expiresAt) <= Date.now()) return
-    const operationId = crypto.randomUUID()
-    const previewId = preview.previewId
+    const {operationId, previewId} = preview
     setPreview(undefined)
     void run(signal => api(signal).state('approve',{previewId,operationId,approval}), next => {
       if (!next.state.operations.some(op => op.operationId === operationId && op.stage === preview.stage))

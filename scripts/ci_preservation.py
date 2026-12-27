@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -17,7 +18,7 @@ from preservation.workflow import Workflow
 def reject(call):
     try:
         call()
-    except (ValueError,RuntimeError):
+    except (ValueError,RuntimeError,tarfile.TarError):
         return
     raise AssertionError("Unsafe acceptance")
 
@@ -59,6 +60,9 @@ def exercise(revision,root):
         require(sorted(z.namelist())==sorted([*files,"preservation.json"])
                 and all(z.read(n)==b for n,b in files.items())
                 and z.read("preservation.json")==members["preservation.json"],"Publication error")
+    with e.database("a",readonly=True) as original:
+        require(census.census(original.sql)==w.snapshots["source"],"Cannot return to verification copy")
+        reject(lambda:original.sql("SET ROLE vf_reader; DELETE FROM investigations WHERE false;"))
     # Exercise rollback and real write denial on our disposable C after all comparisons.
     with e.database("c") as db:
         reject(lambda:db.sql("SET ROLE vf_reader; DELETE FROM investigations WHERE false;"))

@@ -118,6 +118,22 @@ def check_evidence(evidence, published):
         require(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,185}\.(json|txt|zip)", item["name"]))
         require(not Path(item["name"]).is_reserved() and item["size"] <= MAX_DOWNLOAD)
     require(not published or ids)
+    if published:
+        from .fixtures import artifacts, history
+        approved = artifacts()
+        versions = history()
+        for record in versions:
+            record["artifacts"] = [hashlib.sha256(name.encode()).hexdigest() for name in record["artifacts"]]
+        require(versions == evidence.get("investigations") and evidence.get("checks")
+                and all(row["match"] for row in evidence["checks"]))
+        by_id = {d["id"]:d for d in evidence["downloads"]}
+        require(len(by_id)==len(approved)+2)
+        for path in (*approved,"preservation.json","preservation.zip"):
+            file = by_id.get(hashlib.sha256(path.encode()).hexdigest())
+            require(file and file["name"]==path.replace("/","-") and file["size"]>0)
+            if path in approved:
+                require(file["sha256"]==hashlib.sha256(approved[path]).hexdigest()
+                        and file["size"]==len(approved[path]))
     owners = {}
     for row in evidence.get("investigations", []):
         version = row["version"]

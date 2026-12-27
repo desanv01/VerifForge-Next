@@ -11,7 +11,7 @@ export const stages = {
 }
 export type Stage = keyof typeof stages
 export type Preview = {
-  previewId: string; stage: Stage; generation: number; runId: string; revision: string; release: string
+  previewId: string; operationId: string; stage: Stage; generation: number; runId: string; revision: string; release: string
   expiresAt: string; budgetSeconds: number; digest: string
   source: string; destination: string; pin: string; changes: string[]; cleanup: string
 }
@@ -147,6 +147,8 @@ export class Controller {
     requireValid(p.stage === s.nextStage && p.generation === s.generation && p.runId === s.runId &&
       p.revision === s.revision && p.pin === s.availability.pin && p.source === s.availability.source &&
       p.destination === s.availability.destination && present(p.previewId) && digest(p.digest) &&
+      text(p.operationId) && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(p.operationId) &&
+      !s.operations.some(op => op.operationId === p.operationId) &&
       count(p.budgetSeconds) && present(p.cleanup) && p.changes.length && p.changes.every(present) &&
       p.release === s.release && Date.parse(p.expiresAt) > Date.now())
     return p

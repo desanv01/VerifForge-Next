@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import UUID
 
+from .authority import MigrationInterrupted, PREVIEW_SECONDS, proof
 from .journal import (
     FORMATS, SLUG, Journal, check_evidence, digest, encoded, read_file, require, timestamp, unique,
 )
@@ -21,20 +22,7 @@ from .journal import (
 
 BASE = "/api/preservation"
 SESSION_SECONDS = 3600
-PREVIEW_SECONDS = 120
 PAIR_SECONDS = 300
-STAGES = {
-    "capture": (600, ["Capture the stopped rehearsal cluster and its artifacts."]),
-    "restore": (600, ["Restore a new verification copy A.", "Compare A with the expected history."]),
-    "clone": (600, ["Create a separate copy B from the sealed input.", "Compare B with A."]),
-    "verify": (600, ["Verify existing 15edarepairjobs on B without migrations."]),
-    "recover": (1200, ["Back up B.", "Restore to a fresh copy C and compare with B."]),
-    "publish": (600, ["Register read-only rehearsal history and verified downloads."]),
-}
-MIGRATIONS = {
-    "13": ["Apply 14u3repairjobs then 15edarepairjobs to B. Add three empty tables."],
-    "14": ["Apply 15edarepairjobs to B. Add one empty table."],
-}
 
 
 class Refusal(Exception):
@@ -76,13 +64,14 @@ def snapshot(availability):
 
 
 class Controller:
-    def __init__(self, journal, writer, operate, availability, announce):
+    def __init__(self, journal, writer, operate, availability, announce, authority):
         self.log = journal
         self.writer = writer
         self.operate = operate
         self.availability = availability
         self.info = snapshot(availability)
         self.announce = announce
+        self.authority = authority
         self.lock = threading.RLock()
         self.stopping = False
         self.session = self.preview = self.worker = self.stop_reason = None
@@ -94,8 +83,11 @@ class Controller:
         self.announce(f"Pair {self.pair_code}")
 
     def revoke(self):
+        pending = self.preview
         self.session = self.preview = None
         self.cancel("cancelled")
+        if pending:
+            self.authority.revoke()
 
     def tick(self):
         """Expire grants even without browser traffic."""
@@ -109,7 +101,10 @@ class Controller:
 
     def state(self):
         guard(not self.log.fault, 503, "Journal unavailable. Stop and inspect this run.")
-        return {**self.log.public(), "availability": self.info}
+        result = {**self.log.public(), "availability": self.info}
+        if self.stop_reason:
+            result["nextStage"] = None
+        return result
 
     def pair(self, body, tab):
         guard(body.keys() == {"code"})
@@ -131,23 +126,19 @@ class Controller:
     def prepare(self, body):
         guard(body.keys() == {"stage", "generation"} and type(body["generation"]) is int)
         stage = self.log.next_stage
-        guard(stage and body["stage"] == stage and body["generation"] == self.log.state["generation"],
+        guard(not self.stop_reason and stage and body["stage"] == stage
+              and body["generation"] == self.log.state["generation"],
               409, "Refresh the run and review the next available stage.")
+        if self.preview:
+            self.authority.revoke()
         self.preview = None
         self.recheck()
-        if stage == "migrate":
-            budget, changes = 300, MIGRATIONS[self.log.identity["revision"]]
-        else:
-            budget, changes = STAGES[stage]
-        grant = {
-            **self.log.identity, **body, "previewId": secrets.token_urlsafe(24),
-            "expiresAt": timestamp(time.time() + PREVIEW_SECONDS), "budgetSeconds": budget,
-            "changes": changes, "cleanup": "Stop temporary processes. Retain snapshots, copies and evidence.",
-            **{key: self.info[key] for key in ("source", "destination", "pin")},
-        }
-        code = secrets.token_urlsafe(16)
-        self.preview = (grant, code, time.monotonic() + PREVIEW_SECONDS)
-        self.announce(f"Approve {stage} {code}")
+        until = time.monotonic() + PREVIEW_SECONDS
+        grant = self.authority.preview(stage, body["generation"])
+        expected = {**self.log.identity, **body, **{k: self.info[k] for k in ("source","destination","pin")}}
+        guard(grant and all(grant[k] == v for k, v in expected.items()) and guid(grant["operationId"]),
+              409, "Preview unavailable. Check the controller and refresh.")
+        self.preview = grant, until
         return {**grant, "digest": digest(grant)}
 
     def recheck(self):
@@ -166,15 +157,18 @@ class Controller:
                 guard(same(key, op["requestHash"]), 409, "Operation ID already used.")
                 return self.state()
         guard(self.preview and not self.log.active, 409, "Request a fresh preview.")
-        grant, code, until = self.preview
+        grant, until = self.preview
         guard(same(body["previewId"], grant["previewId"]), 409, "Preview replaced. Review again.")
-        guard(same(body["approval"], code), 403, "Enter the approval code for this preview.")
-        self.preview = None
+        guard(body["operationId"] == grant["operationId"], 409, "Operation differs from the preview.")
         self.recheck()
         now = time.monotonic()
         guard(now < self.session["until"] and now < until and
               grant["generation"] == self.log.state["generation"] and grant["stage"] == self.log.next_stage,
               409, "Approval expired. Review a new preview.")
+        guard(isinstance(body["approval"], str) and self.authority.approve(
+            body["operationId"], digest(grant), proof(grant, body["approval"])),
+            403, "Check the approval code and expiry for this preview.")
+        self.preview = None
         self.deadline = now + grant["budgetSeconds"]
         self.stop_reason = None
         self.log.record(new={
@@ -213,6 +207,13 @@ class Controller:
             if self.cancelled():
                 raise InterruptedError
             result = self.operate(stage, self.progress, self.cancelled)
+        except MigrationInterrupted as exc:
+            execution = "interrupted"
+            error = ("Migration committed. Independent verification is pending. Do not retry."
+                     if exc.outcome == "acknowledged" else
+                     "Migration was submitted. Commit outcome unknown. Do not retry.")
+            if exc.checks:
+                evidence = {"checks": exc.checks}
         except Exception:
             with self.lock:
                 execution = self.stop_reason or "failed"
@@ -224,20 +225,24 @@ class Controller:
             # A successful commit wins a racing cancellation. Never infer rollback.
             try:
                 require(isinstance(result, dict))
-                check_evidence(result, stage == "publish")
-                for item in result.get("downloads", []):
-                    self.log.download(item)
-                evidence = result
                 if any(not row["match"] for row in result.get("checks", [])):
                     execution, error = "failed", "Comparison mismatch. Review the differences."
                     evidence = {"checks": result["checks"]}
+                    check_evidence(evidence, False)
                 else:
+                    check_evidence(result, stage == "publish")
+                    for item in result.get("downloads", []):
+                        self.log.download(item)
+                    evidence = result
                     execution, error = "completed", None
             except Exception:
+                evidence = None
                 execution, error = "interrupted", "Unverified outcome. Inspect the retained copy."
         info = snapshot(self.availability)
         with self.lock:
             self.info = info
+            if self.stop_reason and execution == "completed":
+                error = "Stage completed despite the stop request. Further approvals are on hold."
             if not self.log.fault:
                 self.log.record(execution=execution, error=error, evidence=evidence, finishedAt=timestamp())
 
@@ -287,7 +292,7 @@ def static_files(dist):
     """Pin only the built, referenced JS and CSS. Never serve the run directory."""
     page = read_file(dist / "index.html", 256 * 1024)
     require(page.count(b"<head>") == 1 and b"veriforge-profile" not in page)
-    marker = b'<meta name="veriforge-profile" content="preservation">'
+    marker = b'<meta name="veriforge-profile" content="preservation"><link rel="icon" href="data:,">'
     files = {"/preservation": ("text/html; charset=utf-8", page.replace(b"<head>", b"<head>" + marker))}
     for name in re.findall(rb'(?:src|href)="/assets/([a-zA-Z0-9_-]+\.(?:css|js))"', page):
         asset = name.decode("ascii")
@@ -430,12 +435,12 @@ class Server(ThreadingHTTPServer):
 
 
 def serve(root: Path, dist: Path, run_id: str, revision: str, release: str, writer: bool,
-          operate, availability, port: int = 0) -> None:
+          operate, availability, authority, port: int = 0) -> None:
     def announce(message):
         print(message, flush=True)
 
     journal = Journal(root, run_id, revision, release, writer)
-    controller = Controller(journal, writer, operate, availability, announce)
+    controller = Controller(journal, writer, operate, availability, announce, authority)
     with Server(controller, dist, port) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()

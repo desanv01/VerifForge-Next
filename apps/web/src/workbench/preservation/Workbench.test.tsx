@@ -28,6 +28,7 @@ function preview(s: State) {
   return {
     source,destination,pin,stage:s.nextStage,revision:s.revision,generation:s.generation,runId:s.runId,release:s.release,
     budgetSeconds:90,changes:['Write new data'],cleanup:'Retain A',expiresAt,digest:sha,previewId:'preview-1',
+    operationId:crypto.randomUUID(),
   }
 }
 
@@ -63,7 +64,8 @@ describe('local preservation rehearsal', () => {
     expect(screen.getByText('Inconclusive')).toBeVisible()
     expect(screen.getByText(revision === '15' ? /without running a migration/ :
       revision === '14' ? /Expect one new empty/ : /Expect three new empty/)).toBeVisible()
-    answer(preview(s))
+    const grant = preview(s)
+    answer(grant)
     fireEvent.click(button('Preview ' + stage))
     await screen.findByRole('dialog')
     const [,init] = request.mock.calls[1]
@@ -80,7 +82,7 @@ describe('local preservation rehearsal', () => {
     await screen.findByText('In progress')
     expect(request.mock.calls[2][0]).toBe('/api/preservation/approve')
     const body = JSON.parse(String(request.mock.calls[2][1]?.body))
-    expect(body).toEqual({approval:'private-example',previewId:'preview-1',operationId:expect.stringMatching(/^[0-9a-f-]{36}$/)})
+    expect(body).toEqual({approval:'private-example',previewId:'preview-1',operationId:grant.operationId})
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByText(/remaining in the 90s budget/)).toBeVisible()
     expect(screen.queryByRole('progressbar')).toBeNull()
