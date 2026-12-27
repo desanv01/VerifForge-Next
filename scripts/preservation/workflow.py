@@ -74,7 +74,7 @@ class Workflow:
         self.art = fixtures.artifacts()
         self.config = dict(run=engine.prefix,revision=revision,release=release,
                            pg=engine.pg,tools=engine.tools,provenance="synthetic",
-                           migration=sha(migration_input(engine.base)),
+                           migration=sha(engine.bundle),
                            checker=digest({p.name:sha(p.read_bytes().replace(b"\r\n",b"\n"))
                                            for p in Path(__file__).parent.glob("*.py")}))
         self.checks = []
@@ -121,7 +121,7 @@ class Workflow:
         self.progress(text)
 
     def observe(self, db, copy, expected_revision):
-        snapshot = census.census(db.sql)
+        snapshot = census.census(db.sql,restored=True) if copy=='c' else census.census(db.sql)
         require(snapshot["revision"] == expected_revision,"Unexpected revision")
         fixtures.validate(snapshot,start=self.revision)
         witness = readback.independent(db.sql,self.art)
@@ -229,9 +229,10 @@ class Workflow:
                  "files":commit(backup/"members.zip",bundle(members)),
                  "source":digest(after),"run":e.prefix,"engine":self.engine}
         key = commit(backup/"index.json",encoded(index))
-        self.save("backup-registration",dict(pin=key))
+        registration = self.save("backup-registration",dict(pin=key))
         self.mark("Rechecking backup and restoring a fresh logical cluster C")
-        require(digest(metadata(backup/"index.json"))==key,"Registration mismatch")
+        require(sha(read_file(backup/"index.json",4096))==key
+                and sha(read_file(self.private/"backup-registration.json",4096))==registration,"Registration mismatch")
         backup_dump = read_file(backup/"database.dump",16*1024**2)
         archive = read_file(backup/"members.zip",16*1024**2)
         require(sha(backup_dump)==index["database"] and sha(archive)==index["files"],"Backup mismatch")
@@ -240,8 +241,10 @@ class Workflow:
             require(copied==self.art and len(z.namelist())==len(copied),"Backup members")
         capture.write_files(e,"c",copied)
         with e.database("c",fresh=True) as db:
+            require(db.sql("SELECT system_identifier::text FROM pg_control_system()")!=after["database"]["cluster"],
+                    "Reused logical cluster")
             require(db.sql("SELECT count(*) FROM pg_tables WHERE schemaname='public'")=="0","Occupied restore")
-            e.call("exec","-i",db.cid,"pg_restore","--single-transaction","--exit-on-error","--no-owner",
+            e.call("exec","-i",db.cid,"pg_restore","--schema=public","--single-transaction","--exit-on-error","--no-owner",
                    "--no-privileges","-U","postgres","-d","veriforge",data=backup_dump,timeout=120)
             restored = self.observe(db,"c","15")
             require(restored["database"]["cluster"] != after["database"]["cluster"],"Reused logical cluster")
@@ -250,6 +253,7 @@ class Workflow:
         raw,_,_ = capture.observe(e,"c",restored["database"]["cluster"],self.art)
         self.members = capture.inventory(raw)[1]
         self.final_c = sha(encoded(capture.inventory(raw)[0]))
+        self.summary["C catalog SHA-256"]=census.RESTORED_15
         self.check("A rollback fingerprint",self.rollback,self.cold("a")[1])
         self.summary["B backup"]=key
         self.summary["Recovery"]="Fresh C verified with separate cluster identity"
@@ -269,8 +273,9 @@ class Workflow:
         report = dict(self.config,scope="Rehearsal only",execution="completed",integrity="match",
                       adoption="inconclusive",decision="defer",checks=self.checks,summary=self.summary,
                       previous=self.tip,results={k:digest(v) for k,v in self.snapshots.items()})
+        result = readback.publish(self.public/"files",report,compare.project(final),self.members)
         self.save("preservation",report)
-        return readback.publish(self.public/"files",report,compare.project(final),self.members)
+        return result
 
     def operate(self,stage,progress,cancelled):
         require(len(self.done)<len(self.steps) and stage==self.steps[len(self.done)],"Out of order")

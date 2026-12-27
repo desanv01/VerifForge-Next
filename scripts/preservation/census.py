@@ -184,10 +184,14 @@ def _identify(observed):
     return matches[0]
 
 
-def predicate(revision, database):
+# Only fresh C may have the alternative deparse of the 13 literal enum checks.
+RESTORED_15 = "a7a00453d5f4e40890bc1cc946433ca8179de1c77099f2716b062e57db1758ef"
+
+
+def predicate(revision, database, *, restored=False):
     _database(database)
     return f"""
-        encode(sha256(convert_to((doc->'schema')::text,'UTF8')),'hex') = '{SCHEMA_PINS[revision]}'
+        encode(sha256(convert_to((doc->'schema')::text,'UTF8')),'hex') = '{RESTORED_15 if restored else SCHEMA_PINS[revision]}'
         AND encode(sha256(convert_to((doc->'roles')::text,'UTF8')),'hex') = '{ROLE_PIN}'
         AND (doc->'database')::jsonb = '{json.dumps(database)}'::jsonb
         AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE backend_type='client backend'
@@ -195,13 +199,13 @@ def predicate(revision, database):
     """
 
 
-def _query(revision, observed):
+def _query(revision, observed, *, restored=False):
     # Only verified fixed table names are admitted. Recheck both pins and the
     # cluster on the actual repeatable-read session. ON_ERROR_STOP halts psql
     # before touching application tables if the two observations differ.
     checks = f"""
     SELECT 1 / CASE WHEN
-        {predicate(revision, observed["database"])}
+        {predicate(revision, observed["database"], restored=restored)}
         THEN 1 ELSE 0 END FROM ({_CATALOG}) AS observed(doc);
     """
     parts = []
@@ -256,17 +260,23 @@ def check(snapshot: dict) -> None:
     _require(keys == [REVISIONS[revision]], "Migration version differs from catalog")
 
 
-def census(sql: Sql) -> dict:
+def census(sql: Sql, *, restored=False) -> dict:
     """Read a bounded history with the trusted catalog and role profile."""
     observed = inspect_catalog(sql)
-    revision = _identify(observed)
-    passed, _, serialized = sql(_query(revision, observed)).strip().partition("\n")
+    if restored:
+        _database(observed["database"])
+        _require(fingerprint(observed["schema"]) == RESTORED_15
+                 and fingerprint(observed["roles"]) == ROLE_PIN, "Unexpected logical restore catalog")
+        revision = "15"
+    else:
+        revision = _identify(observed)
+    passed, _, serialized = sql(_query(revision, observed, restored=restored)).strip().partition("\n")
     _require(passed.strip() == "1", "Catalog or session changed")
     tables = json.loads(serialized)
     snapshot = {
         "revision": revision,
         "database": observed["database"],
-        "schema_sha256": fingerprint(observed["schema"]),
+        "schema_sha256": SCHEMA_PINS[revision],
         "roles_sha256": fingerprint(observed["roles"]),
         "sequences": [],
         "tables": {name: summarize(records) for name, records in tables.items()},

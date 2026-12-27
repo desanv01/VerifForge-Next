@@ -93,6 +93,11 @@ class Engine:
         result = subprocess.run([*self.cmd,*args], input=data, capture_output=True,
                                 timeout=timeout, env=self.env)
         if result.returncode:
+            if os.name=="posix" and args[0]=="run" and self.tools in args:
+                # Only the ephemeral Linux fixture client, never a host command or a data dump.
+                lines=result.stderr.decode(errors="replace").splitlines()
+                for line in lines[-6:]:
+                    print(line[:240],flush=True)
             raise RuntimeError(f"Isolated {args[0]} failed ({result.returncode})")
         return result.stdout
 
@@ -173,8 +178,15 @@ class Database:
     def migrate(self, revision, *, guard=''):
         e = self.engine
         require(migration_input(e.base)==e.bundle,"Migration inputs changed")
-        payload=migration_input(e.base,guard)
-        require(migration_input(e.base)==e.bundle,"Migration inputs changed")
+        out=io.BytesIO()
+        with tarfile.open(fileobj=io.BytesIO(e.bundle),mode="r:") as frozen, tarfile.open(fileobj=out,mode="w") as tar:
+            for member in frozen:
+                if member.name=="guard.sql":
+                    member.size=len(guard.encode())
+                    tar.addfile(member,io.BytesIO(guard.encode()))
+                else:
+                    tar.addfile(member,frozen.extractfile(member))
+        payload=out.getvalue()
         mounts = json.loads(e.text("inspect","--format","{{json .Mounts}}", self.cid))
         sock, = (v["Name"] for v in mounts if v["Destination"] == SOCKET)
         require(re.fullmatch("[0-9a-f]{64}",sock), "Unverified socket")

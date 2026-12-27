@@ -46,6 +46,8 @@ def independent(sql, files):
                 "Envelope differs")
         path = version+"/"+name
         data = bytes.fromhex(raw)
+        require(key==sha(encoded([name,version,links[1]])) and versions.get(version,pin)==pin,
+                "Wrong identity key or conflicting envelope")
         require(key not in ids and path not in seen and data==files[path] and len(data)==size
                 and sha(data)==checksum==envelope["manifest"][name],"Missing or wrong artifact")
         ids.add(key)

@@ -63,9 +63,9 @@ def exercise(revision,root):
     with e.database("c") as db:
         reject(lambda:db.sql("SET ROLE vf_reader; DELETE FROM investigations WHERE false;"))
         reject(lambda:db.sql("BEGIN; CREATE TABLE must_rollback(id int); SELECT 1/0; COMMIT;"))
-        require(census.census(db.sql)==w.snapshots["c"],"Transaction leaked")
+        require(census.census(db.sql,restored=True)==w.snapshots["c"],"Transaction leaked")
         db.sql("CREATE TABLE unsupported(id int);")
-        reject(lambda:census.census(db.sql))
+        reject(lambda:census.census(db.sql,restored=True))
     require(not e.text("ps","-aq","--filter","label="+e.label),"Unsettled containers")
     print(json.dumps(dict(start=revision,verified="15",members=len(members),checks=len(w.checks))))
 
