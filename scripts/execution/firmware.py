@@ -93,3 +93,19 @@ receipt['libraries'] = {str(p):sha(p) for p in sorted(libs)}
         pins[path] = value
     require(all(source.get(name) == value for name, value in pins.items()), "Installed firmware input changed.")
     return {"app": application, "simulator": producer}
+
+
+def reader_identity(image):
+    """Compare actual installed readers, including releases predating request-key binding."""
+    output = cli("run", "--pull", "never", "--rm", "--network", "none", "--read-only",
+                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "32",
+                 "--memory", "128m", "--cpus", "1", "--entrypoint", "python", image, "-I", "-B", "-c",
+                 "from hashlib import sha256; from pathlib import Path; import json; "
+                 "print(json.dumps([sha256(Path('/app/src/veriforge/core/firmware_'+n+'.py').read_bytes()).hexdigest() "
+                 "for n in ('store','profile','evidence')]))",
+                 limit=30, step="Verify installed firmware evidence readers")
+    pins = json.loads(output)
+    require(isinstance(pins, list) and len(pins) == 3 and
+            all(isinstance(pin, str) and len(pin) == 64 and set(pin) <= set("0123456789abcdef") for pin in pins),
+            "Invalid firmware reader receipt.")
+    return pins

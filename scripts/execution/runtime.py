@@ -341,8 +341,16 @@ class StudyRuntime(Runtime):
         for kind in ("broker", "rpc"):
             if kind in self.state["volumes"]:
                 self.retire_volume(kind)
-        if self.state["phase"] == "ready" and self.state.get("compute"):
-            self.ensure_db()
-            self.seal()
+        try:
+            if self.state["phase"] == "ready" and self.state.get("compute"):
+                self.ensure_db()
+                self.seal()
+        except Exception:
+            if self.profile == FIRMWARE:
+                # Writers are gone. Keep the error and the evidence, but never
+                # strand PostgreSQL when the cold schema check rejects a release.
+                self.persist(compute=False)
+                super().stop()
+            raise
         self.persist(compute=False)
         return super().stop()

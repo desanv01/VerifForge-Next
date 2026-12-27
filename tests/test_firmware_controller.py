@@ -144,11 +144,12 @@ def test_cold_census_includes_review_and_all_firmware_tables():
         backup._census(ws, fifo_studies=True)
 
 
-@pytest.mark.parametrize("field", ["simulator", "toolchain", "simulator_inputs", "versions", "head"])
+@pytest.mark.parametrize("field", ["simulator", "toolchain", "simulator_inputs", "versions", "image", "head"])
 def test_switch_uses_current_backup_and_preserves_evidence_compatibility(tmp_path, monkeypatch, field):
     old = dict(profile="firmware", engine="local", pg="database", policy="policy", head="old",
-               simulator="image", toolchain="compiler", simulator_inputs="pins", versions="qualification")
+               image="old-app", simulator="image", toolchain="compiler", simulator_inputs="pins", versions="qualification")
     new = dict(old, **{field: "changed"})
+    monkeypatch.setattr(firmware, "reader_identity", lambda image: [image])
     ws = SimpleNamespace(state=dict(services={}, release=old, phase="ready"), owner=uuid4().hex, artifacts=tmp_path,
                          release=old, verify_install=Mock(), ensure_db=Mock(), persist=Mock(), stop=Mock())
     saved = dict(id=ws.owner, artifacts={}, census={"rows": 4})
@@ -190,3 +191,21 @@ def test_schema_drift_blocks_recovery_before_admin_or_login(monkeypatch):
     census.assert_called_once_with(controller, fifo_studies=True)
     controller.admin.assert_not_called()
     assert all(" LOGIN" not in call.args[0] for call in controller.sql.call_args_list)
+
+
+def test_rejected_firmware_seal_still_stops_database_and_socket(tmp_path, monkeypatch):
+    from daily.runtime import Runtime
+
+    ws = StudyRuntime.__new__(StudyRuntime)
+    ws.profile = FIRMWARE
+    ws.state = dict(volumes={"socket": "owned"}, services={"db": {}}, phase="ready", compute=True)
+    ws.control = tmp_path
+    ws.ensure_db = Mock()
+    ws.persist = Mock()
+    ws.seal = Mock(side_effect=Hold("schema changed"))
+    stopped = Mock()
+    monkeypatch.setattr(Runtime, "stop", stopped)
+    with pytest.raises(Hold, match="schema changed"):
+        ws.stop(cancel=True)
+    ws.persist.assert_called_once_with(compute=False)
+    stopped.assert_called_once_with()

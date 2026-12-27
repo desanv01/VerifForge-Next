@@ -242,8 +242,10 @@ def run(args):
             if profile in (RISCV, FIRMWARE):
                 _compatible_riscv(ws.release, release)
                 if profile == FIRMWARE:
-                    require(ws.release["simulator"] == release["simulator"],
-                            "Firmware simulator changed. Keep this release and use a separate workspace.")
+                    from .firmware import reader_identity
+                    require(ws.release["simulator"] == release["simulator"] and
+                            reader_identity(ws.release["image"]) == reader_identity(release["image"]),
+                            "Firmware simulator or evidence reader changed. Use a separate workspace.")
             ws.release = release
             ws.verify_install()
             ws.persist(previous=ws.state["release"], release=release)
