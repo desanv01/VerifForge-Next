@@ -147,6 +147,12 @@ def _probe():
                 modules_sha256=digest(encoded(study.modules())), tools_sha256=study.installed_tools_sha256())
 
 
+def _availability(busy, stopping):
+    # The handler owns this lock until produce() has unwound the runner and
+    # removed its private scratch, even when the worker closes the socket.
+    return dict(**_probe(), idle=not busy.locked() and not stopping.is_set())
+
+
 def _send(peer, record):
     data = encoded(record)
     if len(data) > FRAME_LIMIT:
@@ -195,7 +201,8 @@ def ping():
         peer.settimeout(2)
         peer.connect(SOCKET)
         _send(peer, {"probe": True})
-        return _receive(peer, time.monotonic() + 2, limit=1024) == _probe()
+        reply = _receive(peer, time.monotonic() + 2, limit=1024)
+        return reply.pop("idle", None) is True and reply == _probe()
 
 
 def simulate(case, *, workspace_id, job_id, attempt_id, release, cancel_event, control=None):
@@ -275,7 +282,7 @@ def serve():
                 peer.settimeout(4)
                 payload = _receive(peer, time.monotonic() + 4)
                 if payload.keys() == {"probe"} and payload["probe"] is True:
-                    _send(peer, _probe())
+                    _send(peer, _availability(busy, stopping))
                 elif busy.acquire(False):
                     threading.Thread(target=handle, args=(peer, payload)).start()
                     continue

@@ -86,8 +86,8 @@ def _active(job, at, launch):
             and (job["lease"] is None or 0 <= at-job["heartbeat_at"] < STALE))
 
 
-def reconcile_once(sessions, queue=None):
-    """Retry only unclaimed deliveries. An uncertain claim is never executed twice."""
+def reconcile_once(sessions, queue=None, *, idle=None):
+    """Snapshot an intent, then perform all external I/O outside the SQL fence."""
     with sessions.begin() as db:
         store.fence(db)
         key = store.active_id(db)
@@ -99,18 +99,36 @@ def reconcile_once(sessions, queue=None):
                 store.finish(db, key, "timed_out", "The job deadline expired.")
             else:
                 store.finish(db, key, "interrupted", "Execution grant or heartbeat lost.")
-        elif job["status"] == "cancelling" and not job["lease"]:
-            store.finish(db, key, "cancelled", "Cancelled before dispatch.")
-        elif (queue is not None and job["status"] == "queued" and valid_job(key)
-              and (job["sent_at"] is None or at-job["sent_at"] >= 15)):
-            try:
-                queue.enqueue(TARGET, key, job_timeout=TIMEOUT, result_ttl=0, failure_ttl=60)
-            except Exception as error:
-                # The sender may have lost the acknowledgement. A duplicate
-                # still has to win the same queued -> running transition.
-                values = dict(dispatch_error=type(error).__name__)
-            else:
-                values = dict(sent_at=at, dispatch_error=None)
+            return
+        cancelling = job["status"] == "cancelling" and not job["lease"]
+        if not cancelling and not (queue is not None and job["status"] == "queued" and valid_job(key)
+                                   and (job["sent_at"] is None or at-job["sent_at"] >= 15)):
+            return
+
+    # A health sample taken before reading the intent may predate a disconnect.
+    # Probe again after observing the revoked lease, without holding a transaction.
+    if idle is not None and not idle():
+        return
+    if not cancelling:
+        try:
+            queue.enqueue(TARGET, key, job_timeout=TIMEOUT, result_ttl=0, failure_ttl=60)
+        except Exception as error:
+            # Lost acknowledgements can cause duplicate deliveries. Only the
+            # queued -> running transition permits an actual attempt.
+            values = dict(dispatch_error=type(error).__name__)
+        else:
+            values = dict(sent_at=at, dispatch_error=None)
+    with sessions.begin() as db:
+        store.fence(db)
+        if store.active_id(db) != key:
+            return
+        fresh = store.get(db, key)
+        if (fresh["lease"] or fresh["status"] != job["status"] or fresh["sent_at"] != job["sent_at"]
+                or not _active(fresh, store.clock(db), current())):
+            return
+        if cancelling:
+            store.finish(db, key, "cancelled", "Cancellation requested.")
+        else:
             db.execute(store.jobs.update().where(store.jobs.c.id == key).values(**values))
 
 
@@ -161,14 +179,20 @@ class Lease:
                 self.lost = True
                 return
 
-    def fail(self, error):
+    def fail(self, error, *, await_idle=False):
         with self.sessions.begin() as db:
             store.fence(db)
             job = store.get(db, self.key)
             if job["lease"] != self.token:
                 return
             if job["status"] == "cancelling":
-                store.finish(db, self.key, "cancelled", "Cancellation requested.")
+                if await_idle:
+                    # A remote socket close requests cancellation. The monitor
+                    # settles it once the simulator confirms the handler exited.
+                    db.execute(store.jobs.update().where(store.jobs.c.id == self.key)
+                               .values(lease=None, heartbeat_at=None))
+                else:
+                    store.finish(db, self.key, "cancelled", "Cancellation requested.")
             elif (store.clock(db) >= job["deadline"] or time.monotonic() >= self.deadline
                   or isinstance(error, TimeoutError)):
                 store.finish(db, self.key, "timed_out", "The simulator or job reached its time limit.")
@@ -180,7 +204,7 @@ class Lease:
                 store.finish(db, self.key, "failed", "Execution or publication failed. Check launcher diagnostics.")
 
 
-def execute(key, *, sessions, simulate, root=None):
+def execute(key, *, sessions, simulate, root=None, await_idle=False):
     from . import riscv_evidence as evidence
 
     if not valid_job(key) or not enabled():
@@ -241,7 +265,7 @@ def execute(key, *, sessions, simulate, root=None):
                 store.finish(db, key, "failed", summary["reason"], outcome)
         return {"accepted": outcome == "accepted"}
     except Exception as error:
-        lease.fail(error)
+        lease.fail(error, await_idle=await_idle)
         print("RISC-V study stopped:", type(error).__name__, flush=True)
         return {"accepted": False}
     finally:
@@ -250,8 +274,26 @@ def execute(key, *, sessions, simulate, root=None):
 
 
 def deliver(key):
-    from .riscv_transport import simulate
-    return execute(key, sessions=worker_sessions(), simulate=simulate)
+    from .riscv_transport import ping, simulate
+    # A delayed or duplicate delivery must not consume a lease against a busy
+    # simulator. A still-queued intent remains eligible for outbox delivery.
+    if not valid_job(key) or not enabled() or not ping():
+        return {"accepted": False}
+    return execute(key, sessions=worker_sessions(), simulate=simulate, await_idle=True)
+
+
+def _dispatch_queue():
+    # RQ's blocking worker dequeue needs a long read timeout. The monitor
+    # must never borrow that pool for health checks or outbox writes.
+    from redis import Redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+    from rq import Queue
+    from rq.serializers import JSONSerializer
+
+    connection = Redis(unix_socket_path="/broker/valkey", socket_connect_timeout=2,
+                       socket_timeout=2, retry=Retry(NoBackoff(), 0))
+    return Queue(QUEUE, connection=connection, serializer=JSONSerializer)
 
 
 def _monitor(worker, queue, stop, sessions):
@@ -259,11 +301,13 @@ def _monitor(worker, queue, stop, sessions):
     while not stop.is_set() and enabled():
         try:
             registered = bool(queue.connection.ping() and queue.connection.exists(worker.key))
-            try:
-                simulator = ping()
-            except (OSError, ValueError):
-                simulator = False
-            reconcile_once(sessions, queue if registered and simulator else None)
+        except Exception:
+            registered = False
+        try:
+            simulator = ping()
+        except Exception:
+            simulator = False
+        try:
             with tempfile.NamedTemporaryFile(dir=HEALTH.parent, prefix=".health-", delete=False) as stage:
                 stage.write(encoded(dict(timestamp=time.time(), generation=current()["generation"],
                                          release=profile.release_id(), worker=registered, queue=registered,
@@ -276,6 +320,13 @@ def _monitor(worker, queue, stop, sessions):
                 raise
         except Exception as exc:
             print("RISC-V handoff unavailable:", type(exc).__name__, flush=True)
+        # Preserve SQL expiry and cancellation even during broker or health
+        # handoff faults. Do not turn a busy sample into immediate readiness.
+        try:
+            reconcile_once(sessions, queue if registered and simulator else None,
+                           idle=lambda: simulator and ping())
+        except Exception as exc:
+            print("RISC-V reconciliation held:", type(exc).__name__, flush=True)
         stop.wait(1)
 
 
@@ -306,13 +357,15 @@ def work():
         if store.workspace(db) != current()["workspace_id"]:
             raise RuntimeError("Wrong RISC-V workspace")
     stop = threading.Event()
-    monitor = threading.Thread(target=_monitor, args=(worker, queue, stop, sessions), daemon=True)
+    dispatch = _dispatch_queue()
+    monitor = threading.Thread(target=_monitor, args=(worker, dispatch, stop, sessions), daemon=True)
     monitor.start()
     try:
         worker.work(logging_level="WARNING")
     finally:
         stop.set()
         monitor.join(7)
+        dispatch.connection.close()
         HEALTH.unlink(missing_ok=True)
 
 
