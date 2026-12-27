@@ -1,5 +1,6 @@
-"""Reconcile AXI or Guided FIFO files only under the controller lock with both writers stopped."""
+"""Reconcile installed evidence only under the controller lock with both writers stopped."""
 import json
+from pathlib import PurePosixPath
 import re
 import secrets
 
@@ -69,6 +70,63 @@ def reconcile(ws, *, guided=False):
         else:
             damaged.append("unexpected entry")
 
+    return _retain(ws, root, missing, damaged, orphans)
+
+
+def reconcile_riscv(ws):
+    """Match the complete job tree. Only quarantine uncommitted top-level publications."""
+    require(set(ws.state["services"]) == {"db"}, "Stop RISC-V roles before checking files.")
+    root = ws.artifacts
+    require(local_path(root) == ws.root / "artifacts", "Check the registered evidence folder.")
+    census = json.loads(ws.sql("""SELECT json_build_object(
+        'versions', (SELECT coalesce(json_agg(json_build_array(coalesce(j.id,v.job_id),j.status,
+                     v.id,v.report_sha256,v.manifest_sha256,v.export_sha256)),'[]')
+                     FROM riscv_jobs j FULL JOIN riscv_versions v ON j.id=v.job_id
+                     WHERE j.status='completed' OR v.job_id IS NOT NULL),
+        'files', (SELECT coalesce(json_agg(json_build_array(job_id,version_id,path,sha256,size)),
+                     '[]') FROM riscv_artifacts))"""))
+    wanted, versions, invalid = {}, {}, set()
+    for job, status, version, report, manifest, export in census["versions"]:
+        require(re.fullmatch(_UUID, job) and job not in wanted, "Invalid RISC-V version metadata.")
+        wanted[job] = {}
+        versions[job] = version, {"report.json": report, "manifest.json": manifest, "export.zip": export}
+        if not version or status not in {"completed", "failed"}:
+            invalid.add(job)
+    for job, version, path, sha, size in census["files"]:
+        require(re.fullmatch(_UUID, job) and re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
+                and not set(path.split("/")).intersection({"", ".", ".."})
+                and re.fullmatch("[a-f0-9]{64}", sha) and type(size) is int and size >= 0,
+                "Invalid RISC-V publication metadata.")
+        if job not in versions or versions[job][0] != version:
+            invalid.add(job)
+        group = wanted.setdefault(job, {})
+        require(path not in group, "Duplicate RISC-V file reference.")
+        group[path] = (sha, size)
+    actual = files(root)
+    missing, damaged, orphans = [], [], []
+    for job, entries in wanted.items():
+        expected = {job + "/" + key for key in entries}
+        parents = {parent.as_posix() for key in expected for parent in PurePosixPath(key).parents
+                   if parent.as_posix() not in (".", job)}
+        if not {"report.json", "manifest.json", "export.zip"} <= entries.keys() or not expected <= actual.keys():
+            missing.append(job)
+        elif (job in invalid or any(entries[key][0] != pin for key, pin in versions[job][1].items())
+              or {p.relative_to(root).as_posix() for p in (root / job).rglob("*") if p.is_dir()} != parents
+              or {p for p in actual if p.startswith(job + "/")} != expected
+              or any(actual[job + "/" + key] != sha or (root / job / key).stat().st_size != size
+                     for key, (sha, size) in entries.items())):
+            damaged.append(job)
+    for item in root.iterdir():
+        if item.name in wanted or (item.name == ".riscv-ready" and item.is_file()):
+            continue
+        if re.fullmatch(_UUID + r"|\.pending-" + _UUID + r"-[a-z0-9_]+|\.health-[a-z0-9_]+", item.name):
+            orphans.append(item)
+        else:
+            damaged.append("unexpected entry")
+    return _retain(ws, root, missing, damaged, orphans)
+
+
+def _retain(ws, root, missing, damaged, orphans):
     quarantine = ws.root / "Quarantine"
     require(local_path(quarantine) == quarantine, "Invalid quarantine directory.")
     if orphans:

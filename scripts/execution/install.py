@@ -1,7 +1,7 @@
 """Pin the runtime images separately. Installation never changes a workspace."""
 import json
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, PROFILES
 from daily.support import ROOT, Hold, cli, digest, files, image_id, read, require, save
 
 BROKER = "valkey/valkey:8.1.4-alpine"
@@ -11,7 +11,10 @@ def publish(context, release, online, profile=FIFO):
     require(profile in PROFILES, "Unsupported installation.")
     active = profile.installed
     dockerfile = "infra/app/Dockerfile." + ("execution" if profile.adapter == "fifo" else profile.slug)
-    if online:
+    if profile == RISCV:
+        from . import riscv
+        base = riscv.toolchain()
+    elif online:
         # The normal reader's online dependencies intentionally have no compiler.
         cli("pull", BROKER, limit=300, step="Download Valkey")
         base = f"vf-{profile.slug}-toolchain:" + digest((context / "infra/rtl/Dockerfile").read_bytes())[:16]
@@ -25,6 +28,8 @@ def publish(context, release, online, profile=FIFO):
     paths = ("src/veriforge/contracts/", "src/veriforge/rtl/", f"targets/{profile.adapter}/")
     if profile in (ARITHMETIC, AXI_LITE):
         paths += (f"src/veriforge/{profile.slug}/", f"src/veriforge/core/{profile.slug}_profile.py")
+    if profile == RISCV:
+        paths += ("src/veriforge/riscv/",)
     identities = {key: value for key, value in source.items() if key.startswith(paths) or
                   key in {"src/veriforge/__init__.py", "src/veriforge/core/__init__.py",
                           f"src/veriforge/core/{profile.adapter}_transport.py", dockerfile}}
@@ -45,6 +50,9 @@ def publish(context, release, online, profile=FIFO):
             "-t", simulator, "-f", dockerfile, ".", cwd=context, limit=300,
             step="Package verified study simulator")
         require(image_id(base) == toolchain, "Simulator base changed during installation.")
+    if profile == RISCV:
+        release["profile"] = profile.slug
+        release["versions"] = riscv.inspect_install(release["image"], image_id(simulator), source)
     if profile in (ARITHMETIC, AXI_LITE, GUIDED):
         release["profile"] = profile.slug
         # Verify imports and hashed inputs in both environments before switching

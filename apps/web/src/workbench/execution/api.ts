@@ -6,10 +6,12 @@ const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[nam
 const arithmetic = () => meta('profile') === 'arithmetic'
 const axiLite = () => meta('profile') === 'axi_lite'
 const guided = () => meta('profile') === 'guided'
+const riscv = () => meta('profile') === 'riscv'
 const axiSession = () => JSON.stringify([meta('workspace'),meta('generation'),meta('release')])
-const proofKey = () => guided() ? 'veriforge.guided.' + axiSession() :
+const proofKey = () => riscv() ? 'veriforge.riscv.' + axiSession() : guided() ? 'veriforge.guided.' + axiSession() :
   axiLite() ? 'veriforge.axi_lite.' + axiSession() : 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
-const preferenceKey = (key:string) => guided() ? 'vf.guided.1.' + meta('workspace') + '.' + key :
+const preferenceKey = (key:string) => riscv() ? 'vf.riscv.1.' + meta('workspace') + '.' + key :
+  guided() ? 'vf.guided.1.' + meta('workspace') + '.' + key :
   axiLite() ? 'vf.axi_lite.1.' + meta('release') + '.' + meta('workspace') + '.' + key :
   (arithmetic() ? 'vf.arithmetic.1.' + meta('release') + '.' : 'vf.fifo.1.') + meta('workspace') + '.' + key
 let memory: { key: string; value: string } | undefined
@@ -43,7 +45,8 @@ async function request(path: string, session: AbortSignal, csrf?: string, option
   const zip = body instanceof Blob
   // Verification can re-open multiple evidence sets on a Windows bind mount.
   // This only bounds the HTTP wait. The native and job clocks are independent.
-  const evidence = (arithmetic() || axiLite() || guided()) && /^\/(attempts|campaigns|repairs|exports|guided)\//.test(path)
+  const evidence = (riscv() && path.startsWith('/riscv/jobs')) ||
+    (arithmetic() || axiLite() || guided()) && /^\/(attempts|campaigns|repairs|exports|guided)\//.test(path)
   const signal = AbortSignal.any([session, options.signal ?? session, AbortSignal.timeout(evidence ? 120000 : zip ? 30000 : 15000)])
   const tab = proof()
   const headers: Record<string,string> = {}
@@ -131,7 +134,8 @@ export class Client {
   async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string,
                   recoverTimeout?: () => Promise<T>) {
     const hash = await sha256(new TextEncoder().encode(JSON.stringify(confirmation ? [path,body,confirmation] : [path,body])).buffer)
-    const keyName = guided() ? 'vf.guided.request.' + axiSession() + '.' + hash :
+    const keyName = riscv() ? 'vf.riscv.request.' + axiSession() + '.' + hash :
+      guided() ? 'vf.guided.request.' + axiSession() + '.' + hash :
       axiLite() ? 'vf.axi_lite.request.' + axiSession() + '.' + hash :
       (arithmetic() ? 'vf.arithmetic.request.' : 'vf.request.') + this.session.workspace_id + '.' + hash
     let key = pending.get(keyName)
@@ -198,7 +202,7 @@ export class Client {
     const h = response.headers, sha = h.get('X-Content-SHA256'), length = h.get('content-length')
     requireMatch(response.status === 200 && h.get('content-type')?.split(';')[0] === mime &&
       (!filename || h.get('content-disposition') === 'attachment; filename="' + filename + '"') &&
-      digest(sha) && length && /^\d+$/.test(length) && Number(length) <= 20 * 1024 * 1024 &&
+      digest(sha) && length && /^\d+$/.test(length) && Number(length) <= (riscv() ? 40 : 20) * 1024 * 1024 &&
       (!expected || (expected.size_bytes === Number(length) && expected.sha256 === sha)))
     const raw = await response.arrayBuffer()
     requireMatch(raw.byteLength === Number(length) && await sha256(raw) === sha)

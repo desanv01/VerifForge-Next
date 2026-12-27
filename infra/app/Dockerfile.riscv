@@ -1,0 +1,15 @@
+# Only the qualified producer toolchain and the canonical RV32I study inputs.
+ARG BASE
+FROM ${BASE}
+WORKDIR /app
+ENV PATH=/opt/venv/bin:/opt/spike/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PYTHONPATH=/app/src PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+COPY src/veriforge/__init__.py src/veriforge/
+COPY src/veriforge/contracts/__init__.py src/veriforge/contracts/engineering.py src/veriforge/contracts/native_tools.py src/veriforge/contracts/
+COPY src/veriforge/rtl/__init__.py src/veriforge/rtl/oracle.py src/veriforge/rtl/container.py src/veriforge/rtl/runner.py src/veriforge/rtl/
+COPY src/veriforge/riscv src/veriforge/riscv
+COPY src/veriforge/core/__init__.py src/veriforge/core/riscv_transport.py src/veriforge/core/
+COPY targets/riscv targets/riscv
+ENTRYPOINT []
+USER 1000:1000
+CMD ["python", "-m", "veriforge.core.riscv_transport"]

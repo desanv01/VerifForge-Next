@@ -8,13 +8,15 @@ import { FifoWorkbench } from './workbench/execution/Workbench'
 import { ArithmeticWorkbench } from './workbench/arithmetic/Workbench'
 import { AxiLiteWorkbench } from './workbench/axi_lite/Workbench'
 import { GuidedWorkbench } from './workbench/guided/Workbench'
+import { RiscvWorkbench } from './workbench/riscv/Workbench'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true }, mutations: { retry: false } } })
 const markers = document.querySelectorAll<HTMLMetaElement>('meta[name="veriforge-profile"]')
 const profile = markers.length === 1 ? markers[0].content :
   document.querySelector('meta[name^="veriforge-"]') ? 'unknown' : undefined
 ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode>
-  {profile === 'guided' ? <GuidedWorkbench /> : profile === 'axi_lite' ? <AxiLiteWorkbench /> : profile === 'arithmetic' ? <ArithmeticWorkbench /> : profile === 'fifo' ? <FifoWorkbench /> : profile === 'recorded' ? <RecordedWorkbench /> :
+  {profile === 'riscv' ? <RiscvWorkbench /> :
+    profile === 'guided' ? <GuidedWorkbench /> : profile === 'axi_lite' ? <AxiLiteWorkbench /> : profile === 'arithmetic' ? <ArithmeticWorkbench /> : profile === 'fifo' ? <FifoWorkbench /> : profile === 'recorded' ? <RecordedWorkbench /> :
     profile !== undefined ? <main role="alert">Unrecognized workspace profile. Reopen the application from the Windows launcher.</main> :
     <QueryClientProvider client={client}><App /></QueryClientProvider>}
 </React.StrictMode>)

@@ -1,0 +1,3 @@
+riscv daemon vf_api
+riscv bin vf_worker
+riscv daemon vf_history

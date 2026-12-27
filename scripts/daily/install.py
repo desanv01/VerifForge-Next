@@ -23,6 +23,10 @@ def install(online=False, *, execution=False, profile=None):
         from execution.profile import FIFO, PROFILES
         profile = profile or FIFO
         require(profile in PROFILES, "Unsupported installation.")
+        if profile.slug == "riscv":
+            from execution.riscv import toolchain
+            require(not online, "RISC-V studies use the reviewed offline toolchain.")
+            toolchain()
     engine_id = engine()
     head = git("rev-parse", "HEAD").decode().strip()
     paths = PATHS + (["scripts/execution", "infra/rtl/Dockerfile"] if execution else [])

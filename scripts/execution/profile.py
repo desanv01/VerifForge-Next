@@ -49,7 +49,9 @@ AXI_LITE = Profile("axi_lite", "AXI-Lite", ROOT / "infra/app/axi_lite",
                    "veriforge.api.axi_lite_workbench", 18007)
 GUIDED = Profile("guided", "Guided FIFO", ROOT / "infra/app/guided",
                  "veriforge.api.guided_workbench", 18008)
-PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED)
+RISCV = Profile("riscv", "RISC-V", ROOT / "infra/app/riscv",
+                "veriforge.api.riscv_workbench", 18009)
+PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED, RISCV)
 MARKERS = ("workspace.json", *(p.slug + ".json" for p in PROFILES))
 
 

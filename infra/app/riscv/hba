@@ -1,0 +1,5 @@
+local all postgres peer
+local veriforge vf_api peer map=riscv
+local veriforge vf_worker peer map=riscv
+local veriforge vf_history peer map=riscv
+local all all reject

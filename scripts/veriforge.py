@@ -9,7 +9,7 @@ import time
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, PROFILES, for_action
+from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, PROFILES, for_action
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
 from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
@@ -22,7 +22,7 @@ STUDY_ACTIONS = tuple(profile.slug + "-" + name for profile in PROFILES for name
     "install", "create", "history", "enable", "restart-api", "status", "stop", "cancel-stop",
     "backup", "restore", "recover", "use-installed", "rollback")) + ("guided-provider",)
 
-STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED}
+STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED, "i": RISCV}
 
 
 def audit(ws, action, outcome, start):
@@ -159,7 +159,8 @@ def study_menu(args, profile):
         if action == "enable" and input(f"Allow this local session to run {profile.label} simulations and exports? [y/N] ").lower() != "y":
             continue
         if action == "install":
-            item.online = input("Download dependencies instead of using the reviewed local cache? [y/N] ").lower() == "y"
+            item.online = profile != RISCV and input(
+                "Download dependencies instead of using the reviewed local cache? [y/N] ").lower() == "y"
         if action in {"cancel-stop", "recover"} and input("Revoke pending work and stop this workspace? [y/N] ").lower() != "y":
             continue
         item.snapshot = None
@@ -189,6 +190,7 @@ def menu(args):
         print(" A  Arithmetic studies   |   Multiplier, repair and evidence")
         print(" X  AXI-Lite studies     |   Register channels, byte strobes and repair")
         print(" G  Guided FIFO studies  |   Reviewed proposals and checked feedback")
+        print(" I  RISC-V studies       |   PicoRV32, Spike and program replay")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
