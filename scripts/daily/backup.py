@@ -23,6 +23,7 @@ repair_jobs repair_cases eda_repair_jobs""".split()
 # from the archive manifest. Digest ordered row hashes to retain multiplicity.
 _GUIDED_TABLES = """guided_investigations guided_calls guided_proposals guided_runs
 guided_feedback guided_events guided_slot""".split()
+_RISCV_TABLES = """riscv_slot riscv_jobs riscv_cases riscv_events riscv_versions riscv_artifacts""".split()
 
 
 def _rows(tables):
@@ -106,6 +107,11 @@ def _census(ws, *, fifo_studies=False):
                    .replace("('vf_api','vf_worker')", "('vf_api','vf_worker','vf_guided')"))
             sql = sql.replace("'sealed',", """'sealed',
                 (SELECT count(*)=34 FROM pg_class WHERE relnamespace='public'::regnamespace
+                    AND relkind IN ('r','p','f')) AND""")
+        if getattr(getattr(ws, "profile", None), "slug", None) == "riscv":
+            tables = _TABLES + _RISCV_TABLES
+            sql = sql.replace(_ROWS, _rows(tables)).replace("'sealed',", f"""'sealed',
+                (SELECT count(*)={len(tables)} FROM pg_class WHERE relnamespace='public'::regnamespace
                     AND relkind IN ('r','p','f')) AND""")
     census = json.loads(ws.sql(sql))
     definitions = census.pop("definitions")

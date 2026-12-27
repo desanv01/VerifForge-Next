@@ -5,7 +5,7 @@ import secrets
 import time
 from urllib.request import build_opener, ProxyHandler
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, PROFILES
 from daily.runtime import Runtime, OP, OWNER, NoRedirect, choose_port
 from daily.support import ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
 
@@ -35,6 +35,8 @@ class StudyRuntime(Runtime):
         if profile == GUIDED:
             require(state.get("mode") in {"live", "rehearsal"}, "Unknown Guided disclosure mode.")
         self.count = COUNT
+        if profile == RISCV:
+            self.count = "SELECT count(*) FROM riscv_jobs WHERE status IN ('queued','running','cancelling')"
         if profile == GUIDED:
             self.count += " + (SELECT count(*) FROM guided_calls WHERE state IN ('pending','claimed','invoked'))"
         if profile in (ARITHMETIC, AXI_LITE):
@@ -57,6 +59,10 @@ class StudyRuntime(Runtime):
 
     def _image(self, role):
         return self.release[{"broker": "scheduler", "simulator": "simulator"}.get(role, "image")]
+
+    def _riscv_tools(self):
+        tools = self.release["versions"]["simulator"]["qualification"]
+        return "VF_RISCV_TOOLS_SHA256=" + digest(json.dumps(tools, sort_keys=True, separators=(",", ":")).encode())
 
     def _mounts(self, role):
         if role in ("broker", "simulator"):
@@ -88,7 +94,7 @@ class StudyRuntime(Runtime):
                     "worker": ["python", "-m", self.profile.worker],
                     "simulator": ["python", "-m", self.profile.simulator], "broker": BROKER_COMMAND}
         groups = {"api": ["70"], "worker": ["70", "1000"]}
-        temp = {"/tmp": "rw,nosuid,nodev,mode=1777," + ("exec,size=512m" if role == "simulator" else "noexec,size=64m")}
+        temp = {"/tmp": self._tmpfs(role)}
         if role == "broker":
             temp["/data"] = "rw,noexec,nosuid,nodev,size=16m,mode=1777"
         require(conf["Cmd"] == commands[role] and (conf.get("Entrypoint") or []) ==
@@ -98,8 +104,12 @@ class StudyRuntime(Runtime):
                 and not host.get("Devices") and not host.get("DeviceRequests"), "Unexpected service command or limits.")
         if role != "broker":
             require(self.profile.release_env + self.release["simulator"] in conf["Env"], "Wrong study release.")
+            if self.profile == RISCV:
+                require(self._riscv_tools() in conf["Env"], "Wrong RISC-V tool receipt.")
         if role in ("api", "worker"):
             require("VF_SESSION_SHA256=" + self.state["session_pin"] in conf["Env"], "Wrong study generation.")
+            if self.profile == RISCV:
+                require("VF_RISCV_APP=" + self.release["head"] in conf["Env"], "Wrong RISC-V application.")
         if self.profile == GUIDED and role == "api":
             require("VF_GUIDED_MODE=" + self.state["mode"] in conf["Env"] and
                     "VF_GUIDED_APP=" + self.release["head"] in conf["Env"], "Incorrect Guided mode.")
@@ -119,6 +129,12 @@ class StudyRuntime(Runtime):
         self.helper("Prepare private study socket", "0:0", [self._mount(kind, True),
                     "/bin/sh", "-ec", f"chmod 0750 /{kind} && chown 1000:1000 /{kind}"], chown=True)
 
+    def _tmpfs(self, role):
+        spec = "noexec,size=64m"
+        if role == "simulator":
+            spec = "exec,size=128m" if self.profile == RISCV else "exec,size=512m"
+        return "rw,nosuid,nodev,mode=1777," + spec
+
     def _start(self, role):
         require(role in ROLES and self.service(role) is None, "Study service already exists.")
         op = secrets.token_hex(16)
@@ -127,18 +143,21 @@ class StudyRuntime(Runtime):
                 "--user", USERS[role], "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges:true",
                 "--cpus", "2", "--pids-limit", "128", "--memory", "2g" if role == "simulator" else "640m",
                 "--network", "bridge" if role == "api" else "none",
-                "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777," +
-                ("exec,size=512m" if role == "simulator" else "noexec,size=64m")]
+                "--tmpfs", "/tmp:" + self._tmpfs(role)]
         for name, writable in self._mounts(role).items():
             args += self._mount(name, writable)
         if role != "broker":
             args += ["-e", self.profile.release_env + self.release["simulator"]]
+            if self.profile == RISCV:
+                args += ["-e", self._riscv_tools()]
         command = []
         if role == "broker":
             args += ["--tmpfs", "/data:rw,noexec,nosuid,nodev,size=16m,mode=1777", "--entrypoint", "valkey-server"]
             command = BROKER_COMMAND
         elif role != "simulator":
             account = "vf_worker" if role == "worker" else ("vf_api" if self.state["compute"] else "vf_history")
+            if self.profile == RISCV:
+                args += ["-e", "VF_RISCV_APP=" + self.release["head"]]
             args += ["--group-add", "70", "-e", f"VERIFORGE_DATABASE_URL=postgresql+psycopg://{account}@/veriforge?host=/socket",
                      "-e", "VERIFORGE_ARTIFACT_ROOT=/artifacts", "-e", "VF_SESSION_SHA256=" + self.state["session_pin"]]
             if role == "worker":
@@ -189,6 +208,8 @@ class StudyRuntime(Runtime):
         require(self.state["phase"] == "ready", "Complete study setup first.")
         require(not (compute and self.profile == GUIDED and self.state.get("snapshot")),
                 "Restored Guided workspaces are read-only. Select the original to run studies.")
+        require(not (compute and self.profile == RISCV and self.state.get("snapshot")),
+                "Restored RISC-V workspaces are read-only. Select the original to run studies.")
         self.verify_install(compute)
         if self.profile == GUIDED:
             from guided.privacy import private_storage
@@ -199,11 +220,18 @@ class StudyRuntime(Runtime):
             return self.probe()
         require(not any(k in self.state["services"] for k in ROLES), "Use Stop to settle an earlier session.")
         self.ensure_db()
-        self.seal()
+        intact = self.seal()
+        if self.profile == RISCV:
+            from .riscv import capacity
+            available = capacity()
+            require(not compute or intact, "Check damaged RISC-V evidence in history before running studies.")
+            require(not compute or not available["reason"], available["reason"] or "Check study resources.")
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
                        port=choose_port(self.state.get("port", self.profile.port)), pairing_code=f"{secrets.randbelow(100000000):08d}",
                        compute=compute, expires_at=int(time.time()) + 28740)
-        if self.profile == AXI_LITE:
+        if self.profile == RISCV:
+            session["capacity"] = available
+        if self.profile in (AXI_LITE, RISCV):
             session["profile"] = self.profile.slug
         path = self.control / "session.json"
         (self.control / "drain").unlink(missing_ok=True)
@@ -250,6 +278,9 @@ class StudyRuntime(Runtime):
         if self.sql(self.count) != "0":
             self.admin("revoke")
         require(self.sql(self.count) == "0", "Interrupted work still pending.")
+        if self.profile == RISCV:
+            from .publications import reconcile_riscv
+            return reconcile_riscv(self)
         if self.profile in (AXI_LITE, GUIDED):
             from .publications import reconcile
             return reconcile(self, guided=guided)

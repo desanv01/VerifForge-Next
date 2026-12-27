@@ -1,4 +1,4 @@
-"""Reconcile AXI or Guided FIFO files only under the controller lock with both writers stopped."""
+"""Reconcile installed evidence only under the controller lock with both writers stopped."""
 import json
 import re
 import secrets
@@ -69,6 +69,46 @@ def reconcile(ws, *, guided=False):
         else:
             damaged.append("unexpected entry")
 
+    return _retain(ws, root, missing, damaged, orphans)
+
+
+def reconcile_riscv(ws):
+    """Match the complete job tree. Only quarantine uncommitted top-level publications."""
+    require(set(ws.state["services"]) == {"db"}, "Stop RISC-V roles before checking files.")
+    root = ws.artifacts
+    require(local_path(root) == ws.root / "artifacts", "Check the registered evidence folder.")
+    rows = json.loads(ws.sql("""SELECT coalesce(json_agg(json_build_array(job_id,path,sha256,size)),
+                                  '[]') FROM riscv_artifacts"""))
+    wanted = {}
+    for job, path, sha, size in rows:
+        require(re.fullmatch(_UUID, job) and re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
+                and not set(path.split("/")).intersection({"", ".", ".."})
+                and re.fullmatch("[a-f0-9]{64}", sha) and type(size) is int and size >= 0,
+                "Invalid RISC-V publication metadata.")
+        group = wanted.setdefault(job, {})
+        require(path not in group, "Duplicate RISC-V file reference.")
+        group[path] = (sha, size)
+    actual = files(root)
+    missing, damaged, orphans = [], [], []
+    for job, entries in wanted.items():
+        expected = {job + "/" + key for key in entries}
+        if not {"report.json", "manifest.json", "export.zip"} <= entries.keys() or not expected <= actual.keys():
+            missing.append(job)
+        elif ({p for p in actual if p.startswith(job + "/")} != expected
+              or any(actual[job + "/" + key] != sha or (root / job / key).stat().st_size != size
+                     for key, (sha, size) in entries.items())):
+            damaged.append(job)
+    for item in root.iterdir():
+        if item.name in wanted or (item.name == ".riscv-ready" and item.is_file()):
+            continue
+        if re.fullmatch(_UUID + r"|\.pending-" + _UUID + r"-[a-z0-9_]+|\.health-[a-z0-9_]+", item.name):
+            orphans.append(item)
+        else:
+            damaged.append("unexpected entry")
+    return _retain(ws, root, missing, damaged, orphans)
+
+
+def _retain(ws, root, missing, damaged, orphans):
     quarantine = ws.root / "Quarantine"
     require(local_path(quarantine) == quarantine, "Invalid quarantine directory.")
     if orphans:
