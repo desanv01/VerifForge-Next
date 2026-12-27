@@ -211,9 +211,14 @@ def menu(args):
         print(" I  RISC-V studies       |   PicoRV32, Spike and program replay")
         print(" M  Firmware MMIO       |   Boot, STATUS transfers and repair")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
+        print(" H  Preservation        |   Populated rehearsals and saved history")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
             return 0
+        if option == "h":
+            from preservation.install import menu as preservation_menu
+            preservation_menu()
+            continue
         if option in STUDY_MENU:
             study_menu(args, STUDY_MENU[option])
             continue
@@ -253,7 +258,10 @@ def menu(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", choices=ACTIONS + STUDY_ACTIONS)
+    from preservation.install import ACTIONS as preservation_actions
+    parser.add_argument("action", nargs="?", choices=ACTIONS + STUDY_ACTIONS + preservation_actions)
+    parser.add_argument("--revision", choices=("13","14","15"))
+    parser.add_argument("--run-id")
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--packet", type=Path, help="Explicitly approve and import the pinned STATUS input directory")
     parser.add_argument("--snapshot", type=Path, help="Registered backup to verify in a new clone")
@@ -266,6 +274,13 @@ def main():
         parser.error("--rehearsal is only for guided-create.")
     if sys.version_info < (3, 12) or os.name != "nt":
         parser.error("Use Windows with Python 3.12 or newer.")
+    if args.action in preservation_actions:
+        if args.workspace or args.packet or args.snapshot or args.online or args.json:
+            parser.error("Preservation uses private console approval and fixed local storage.")
+        from preservation.install import run as run_preservation
+        return run_preservation(args.action, args.revision, args.run_id)
+    if args.revision or args.run_id:
+        parser.error("Revision and run ID belong to preservation only.")
     if args.action in {"create", "restore", "retire-clone", "approve", "use-installed", "rollback-release",
                        "enroll-fifo", "withdraw-fifo"} and not args.workspace:
         parser.error("Specify the exact target with --workspace.")

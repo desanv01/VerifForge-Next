@@ -49,15 +49,21 @@ def hash_local_status_source(path):
         raise ValueError("Local STATUS source file size differs")
 
     def identity(value):
-        return (value.st_mode, value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+        # Windows lstat and fstat can give different meanings to ctime.
+        # Bind creation time across APIs and track each change time separately.
+        timestamp = value.st_birthtime_ns if os.name == "nt" else value.st_ctime_ns
+        return (value.st_mode, value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, timestamp)
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        if identity(os.fstat(stream.fileno())) != identity(info):
+        opened = os.fstat(stream.fileno())
+        if identity(opened) != identity(info):
             raise ValueError("Local STATUS source file changed")
         raw = stream.read(info.st_size + 1)
-        if (len(raw) != info.st_size or identity(os.fstat(stream.fileno())) != identity(info)
-                or identity(path.lstat()) != identity(info)):
+        final_handle, final_path = os.fstat(stream.fileno()), path.lstat()
+        if (len(raw) != info.st_size or identity(final_handle) != identity(opened)
+                or identity(final_path) != identity(info) or final_path.st_ctime_ns != info.st_ctime_ns
+                or final_handle.st_ctime_ns != opened.st_ctime_ns):
             raise ValueError("Local STATUS source file changed")
     return sha256(raw).hexdigest()
 
