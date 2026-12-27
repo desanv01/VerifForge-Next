@@ -20,6 +20,7 @@ from .execution_workbench import Access
 from .local_workbench import _failure
 
 BASE = "/api/firmware"
+HISTORY_BYTES = 8 << 20
 
 
 class StudyAccess(Access):
@@ -82,6 +83,10 @@ def create_app(engine=None, *, web_root="/app/web", artifact_root=None):
     async def paired(request, call_next):
         async def scoped(req):
             allowed = {"order", "radius"} if req.url.path.endswith("/projection") else set()
+            if req.method == "GET" and req.url.path == BASE + "/jobs":
+                allowed = {"before", "limit"}
+                if any(not re.fullmatch("[1-9][0-9]{0,9}", value) for value in req.query_params.values()):
+                    return _failure(422, "Use positive integer history selectors.")
             if any(k not in allowed or len(req.query_params.getlist(k)) != 1 for k in req.query_params):
                 return _failure(422, "Unsupported query or version selector.")
             return await call_next(req)
@@ -166,12 +171,27 @@ def create_app(engine=None, *, web_root="/app/web", artifact_root=None):
         return change(request, key)
 
     @app.get(BASE + "/jobs")
-    def history(request: Request):
+    def history(request: Request, before: int | None = Query(None, ge=1, le=2147483647),
+                limit: int = Query(5, ge=1, le=10)):
         with sessions() as db:
             store.stable(db)
-            keys = db.scalars(select(store.jobs.c.id).order_by(store.jobs.c.ordinal.desc())).all()
-            items = [evidence.read(db, key, artifact_root)[0] for key in keys]
-            return _response(request, encoded(dict(revision=len(keys), items=items)))
+            revision = store.count(db)
+            query = select(store.jobs.c.id, store.jobs.c.ordinal)
+            if before is not None:
+                query = query.where(store.jobs.c.ordinal < before)
+            rows = db.execute(query.order_by(store.jobs.c.ordinal.desc()).limit(limit + 1)).all()
+            items = []
+            raw = encoded(dict(revision=revision, items=items, next_before=None))
+            for row in rows[:limit]:
+                items.append(evidence.read(db, row.id, artifact_root)[0])
+                cursor = row.ordinal if len(rows) > len(items) else None
+                page = encoded(dict(revision=revision, items=items, next_before=cursor))
+                if len(page) > HISTORY_BYTES:
+                    if len(items) == 1:
+                        raise HTTPException(413, "This study exceeds the history response limit.")
+                    break  # The preceding page already points at the omitted row.
+                raw = page
+            return _response(request, raw)
 
     @app.get(BASE + "/jobs/{key}")
     def detail(key: str, request: Request):
@@ -183,8 +203,10 @@ def create_app(engine=None, *, web_root="/app/web", artifact_root=None):
     def events(key: str, request: Request):
         with sessions() as db:
             store.stable(db)
-            store.get(db, key)
-            return _response(request, encoded(dict(items=store.timeline(db, key))))
+            view, _ = evidence.read(db, key, artifact_root)
+            if view["integrity"] == "damaged":
+                raise service.Conflict("The study's event history could not be verified.")
+            return _response(request, encoded(dict(items=view["events"])))
 
     def checked(key):
         with sessions() as db:

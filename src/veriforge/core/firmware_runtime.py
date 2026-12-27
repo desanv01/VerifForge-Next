@@ -21,6 +21,7 @@ TARGET = "veriforge.core.firmware_runtime.deliver"
 TIMEOUTS = {name: limit + profile.SETTLE_SECONDS for name, limit in profile.JOB_SECONDS.items()}
 TIMEOUT = max(TIMEOUTS.values())
 STALE = 45
+CASE_SECONDS = 180
 _worker_deadline = None
 
 
@@ -139,10 +140,17 @@ class Lease:
     def __init__(self, sessions, job, token, at):
         self.sessions, self.key, self.token = sessions, job["id"], token
         self.deadline = time.monotonic() + job["deadline"] - at
+        self.case_deadline = None
         self.next_check = 0
         self.lost = False
 
+    def check_case_time(self):
+        deadline = self.case_deadline
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Firmware case reached its time limit")
+
     def check(self, db):
+        self.check_case_time()
         job, at = store.get(db, self.key), store.clock(db)
         if (self.lost or job["status"] != "running" or job["lease"] != self.token
                 or time.monotonic() >= self.deadline or not _active(job, at, current())):
@@ -151,6 +159,7 @@ class Lease:
         return job
 
     def is_set(self):
+        self.check_case_time()
         if not self.lost and time.monotonic() >= self.next_check:
             try:
                 with self.sessions() as db:
@@ -187,6 +196,7 @@ class Lease:
                 else:
                     store.finish(db, self.key, "cancelled", "Cancellation requested.")
             elif (store.clock(db) >= job["deadline"] or time.monotonic() >= self.deadline
+                  or self.case_deadline is not None and time.monotonic() >= self.case_deadline
                   or isinstance(error, TimeoutError)):
                 store.finish(db, self.key, "timed_out", "The simulator or job reached its time limit.")
             elif self.lost or isinstance(error, InterruptedError) or not enabled():
@@ -210,6 +220,11 @@ def execute(key, *, sessions, simulate, root=None, await_idle=False):
         if job["status"] != "queued" or job["lease"] or not _active(job, at, current()):
             return {"accepted": False}
         slots = store.ordered(db, key)
+        try:
+            store.verify_approval(db, job, slots, installed=True)
+        except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError):
+            store.finish(db, key, "failed", "Approval or installation does not match this study.")
+            return {"accepted": False}
         token = identifier()
         db.execute(store.jobs.update().where(store.jobs.c.id == key)
                    .values(status="running", heartbeat_at=at, lease=token, sent_at=job["sent_at"] or at,
@@ -220,7 +235,6 @@ def execute(key, *, sessions, simulate, root=None, await_idle=False):
     pulse = threading.Thread(target=lease.heartbeat, args=(stop,), daemon=True)
     pulse.start()
     try:
-        profile.verify(job, slots, installed=True)
         with sessions() as db:
             store.stable(db)
             original_data = evidence.ancestor(db, root, job)
@@ -228,19 +242,26 @@ def execute(key, *, sessions, simulate, root=None, await_idle=False):
         publication = evidence.Publication(root, job)
         for item in slots:
             name = item["name"]
+            lease.case_deadline = time.monotonic() + CASE_SECONDS
             with sessions.begin() as db:
                 store.fence(db)
-                lease.check(db)
+                store.verify_approval(db, lease.check(db), store.ordered(db, key))
                 store.update_case(db, key, name, "running")
+            lease.check_case_time()
             files = simulate(name, **evidence.context(job, item), cancel_event=lease, parent=checkpoints.parent(name))
+            lease.check_case_time()
             publication.stage(name, files)
+            lease.check_case_time()
             summary = checkpoints.verify(job, item, files)
             with sessions.begin() as db:
                 store.fence(db)
-                lease.check(db)
+                store.verify_approval(db, lease.check(db), store.ordered(db, key))
                 store.update_case(db, key, name, "completed" if summary["accepted"] else "failed", summary)
                 if not summary["accepted"]:
                     store.withhold(db, key)
+                lease.check_case_time()
+            lease.check_case_time()
+            lease.case_deadline = None
             if not summary["accepted"]:
                 break
         with sessions.begin() as db:
@@ -255,7 +276,7 @@ def execute(key, *, sessions, simulate, root=None, await_idle=False):
         accepted = outcome == profile.SUCCESS[job["operation"]]
         with sessions.begin() as db:
             store.fence(db)
-            lease.check(db)
+            store.verify_approval(db, lease.check(db), completed)
             if store.ordered(db, key) != completed:
                 raise ValueError("Study changed during publication")
             store.register(db, key, publication.version, publication.records)

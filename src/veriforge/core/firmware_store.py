@@ -1,6 +1,7 @@
 """Firmware MMIO private extension. One serialized outbox, no changes to Alembic metadata."""
 from __future__ import annotations
 
+import re
 import time
 
 from sqlalchemy import BigInteger, Column, Integer, JSON, MetaData, String, Table, func, select, text
@@ -156,6 +157,39 @@ def review_hash(workspace, generation, key, body):
                                generation=generation, body=body)))
 
 
+def _approval_hash(job, slots, request_key, body, origin):
+    """Bind the exact POST to the server-assigned job and ordered attempt identities."""
+    if type(request_key) is not str or not re.fullmatch("[A-Za-z0-9_.-]{1,128}", request_key):
+        raise ValueError("Invalid approval key")
+    identities = [{k: slot[k] for k in ("name", "campaign_id", "attempt_id", "parent_attempt_id")}
+                  for slot in slots]
+    return digest(encoded(dict(kind="approved", revision=1, request_key=request_key, body=body,
+                               job_id=job["id"], created_at=job["created_at"], cases=identities, **origin)))
+
+
+def verify_approval(db, job, slots, *, installed=False):
+    """Reconstruct the only valid approval using the original session and release."""
+    profile.verify(job, slots, installed=installed)
+    query = select(events).where(events.c.job_id == job["id"])
+    if job["status"] == "queued":
+        if any(item["status"] != "queued" or item["summary"] is not None for item in slots):
+            raise ValueError("Unexpected results before claim")
+    else:
+        query = query.where(events.c.kind == "approved")
+    rows = db.execute(query.limit(2)).all()
+    if len(rows) != 1:
+        raise ValueError("Missing or ambiguous approval")
+    event = rows[0]
+    origin = {k: job[k] for k in ("workspace_id", "generation", "release_id", "app_release")}
+    body = dict(operation=job["operation"], revision=job["ordinal"] - 1, preview_sha256=job["preview_sha256"])
+    if job["operation"] == "validate":
+        body.update(parent_job_id=job["parent_job_id"], parent_version_id=job["parent_version_id"])
+    if (event.kind != "approved" or event.revision != 1 or event.name is not None or event.reason is not None
+            or event.created_at != job["created_at"]
+            or event.request_hash != _approval_hash(job, slots, event.request_key, body, origin)):
+        raise ValueError("Approval does not match this study")
+
+
 def preview(db, launch, body, root=None):
     from . import firmware_evidence as evidence
     if type(body) is not dict or body.get("operation") not in tuple(profile.ORDER):
@@ -176,7 +210,7 @@ def preview(db, launch, body, root=None):
     return profile.reviewed(launch, body["revision"], body["operation"], predecessor)
 
 
-def _approve(db, launch, body, ready, root):
+def _approve(db, launch, body, request_key, ready, root):
     selection = body.copy()
     pin = selection.pop("preview_sha256", None)
     reviewed = preview(db, launch, selection, root)
@@ -202,6 +236,9 @@ def _approve(db, launch, body, ready, root):
         db.execute(cases.insert().values(job_id=key, name=name, ordinal=n, campaign_id=identifier(),
                                           attempt_id=candidate if name == "candidate" else identifier(),
                                           parent_attempt_id=profile.direct_parent(name, parent, candidate)))
+    fingerprint = _approval_hash(get(db, key), ordered(db, key), request_key, body, profile.binding(launch))
+    db.execute(events.insert().values(job_id=key, revision=1, kind="approved", created_at=at,
+                                      request_key=request_key, request_hash=fingerprint))
     return key
 
 
@@ -218,11 +255,16 @@ def authorize(db, launch, key, body, request_key, ready, *, root=None, review=Fa
         raise service.Conflict("The workspace is draining.")
     if workspace(db) != launch["workspace_id"] or not profile.active(launch):
         raise service.Conflict("Select the current workspace and execution session.")
-    if review:
+    previous = db.execute(select(events).where(events.c.request_key == request_key)).first()
+    if key is None and not review:
+        if not previous:
+            return _approve(db, launch, body, request_key, ready, root)
+        job = get(db, previous.job_id)
+        fingerprint = _approval_hash(job, ordered(db, previous.job_id), request_key, body, profile.binding(launch))
+    elif review:
         fingerprint = review_hash(launch["workspace_id"], launch["generation"], key, body)
     else:
         fingerprint = digest(encoded(dict(target=key, review=False, body=body, **profile.binding(launch))))
-    previous = db.execute(select(events).where(events.c.request_key == request_key)).first()
     if previous:
         if previous.request_hash != fingerprint:
             raise service.Conflict("This key was used for another request.")
@@ -243,20 +285,15 @@ def authorize(db, launch, key, body, request_key, ready, *, root=None, review=Fa
                                            revision=number, created_at=at, generation=launch["generation"],
                                            decision=body["decision"]))
         return key
-    if key is None:
-        key = _approve(db, launch, body, ready, root)
-        kind = "approved"
-    else:
-        if body.keys() != {"revision", "preview_sha256"} or type(body["preview_sha256"]) is not str:
-            raise ValueError("Invalid cancellation")
-        job = get(db, key)
-        if (job["status"] not in ("queued", "running") or body["revision"] != revision(db, key)
-                or body["preview_sha256"] != job["preview_sha256"]
-                or any(job[k] != v for k, v in profile.binding(launch).items())):
-            raise service.Conflict("Refresh this job before requesting cancellation.")
-        db.execute(jobs.update().where(jobs.c.id == key).values(status="cancelling"))
-        kind = "cancel_requested"
-    emit(db, key, kind, request_key=request_key, request_hash=fingerprint)
+    if body.keys() != {"revision", "preview_sha256"} or type(body["preview_sha256"]) is not str:
+        raise ValueError("Invalid cancellation")
+    job = get(db, key)
+    if (job["status"] not in ("queued", "running") or body["revision"] != revision(db, key)
+            or body["preview_sha256"] != job["preview_sha256"]
+            or any(job[k] != v for k, v in profile.binding(launch).items())):
+        raise service.Conflict("Refresh this job before requesting cancellation.")
+    db.execute(jobs.update().where(jobs.c.id == key).values(status="cancelling"))
+    emit(db, key, "cancel_requested", request_key=request_key, request_hash=fingerprint)
     return key
 
 

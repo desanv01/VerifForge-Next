@@ -309,8 +309,6 @@ class Publication:
 
 
 def _reviews(db, job, version, events, reviews):
-    if not events or events[0]["kind"] != "approved":
-        raise ValueError("Missing approval event")
     if job["finished_at"] is not None:
         terminal = len(events) - len(reviews) - 1
         if (terminal < 1 or events[terminal]["kind"] != job["status"]
@@ -348,8 +346,8 @@ def read(db, key, root, *, required=False):
                 parent=None, version_id=None, reviews=[], integrity="unavailable", artifacts=[])
     data = {}
     try:
-        profile.verify(job, slots)
         view["parent"] = profile.parent(job)
+        store.verify_approval(db, job, slots)
         if [e["revision"] for e in events] != list(range(1, len(events)+1)):
             raise ValueError("Missing event")
         _reviews(db, job, version.id if version else None, events, reviews)

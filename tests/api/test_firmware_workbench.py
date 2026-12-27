@@ -1,6 +1,7 @@
 """Paired in-process HTTP only. Stub the producer and checker, never the evidence store."""
 from io import BytesIO
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -8,7 +9,9 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 
+from veriforge.api import firmware_workbench
 from veriforge.api.firmware_workbench import BASE, create_app
+from veriforge.core import firmware_evidence as evidence
 from veriforge.core import firmware_runtime as runtime, firmware_store as store
 from veriforge.firmware import study, validation
 from veriforge.rtl.runner import digest, encoded, strict_json
@@ -336,3 +339,97 @@ def test_failed_candidate_keeps_diagnostics_but_cannot_be_accepted(desk, db, tmp
     body = dict(revision=view["revision"], version_id=view["version_id"], decision="accept")
     _post(client, path + "/reviews", body, 409)
     assert _post(client, path + "/reviews", dict(body, decision="reject"))["outcome"] == view["outcome"]
+
+
+def test_approval_damage_withholds_completed_versions_and_descendants(desk, db, tmp_path):
+    client = desk()
+    original = _run(client, db, tmp_path)
+    child = _run(client, db, tmp_path, original)
+    for job, update in ((child, dict(request_hash="0"*64)), (original, dict(request_key="changed-key"))):
+        approval = store.events.update().where(store.events.c.job_id == job["id"], store.events.c.revision == 1)
+        with db[1].begin() as session:
+            row = session.execute(select(store.events).where(store.events.c.job_id == job["id"],
+                                  store.events.c.revision == 1)).one()
+            session.execute(approval.values(**update))
+        for target in ((child,) if job is child else (original, child)):
+            path = BASE + "/jobs/" + target["id"]
+            damaged = client.get(path).json()
+            assert damaged["integrity"] == "damaged" and damaged["outcome"] == "inconclusive"
+            assert damaged["version_id"] is None and not damaged["artifacts"]
+            assert client.get(path + "/events").status_code == 409
+            assert client.get(path + "/report").status_code == 409
+            assert client.get(path + "/export").status_code == 409
+        with db[1].begin() as session:
+            session.execute(approval.values(request_hash=row.request_hash, request_key=row.request_key))
+    assert client.get(BASE + "/jobs/" + child["id"]).json() == child
+
+
+@pytest.mark.parametrize("late", ["producer", "stage", "verify", "transition"])
+def test_case_budget_includes_staging_checks_and_terminal_transition(desk, db, tmp_path, monkeypatch, late):
+    client = desk()
+    job = _approve(client)
+    now = [1000.]
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(time=time.time, monotonic=lambda: now[0]))
+    stage, transition = evidence.Publication.stage, store.update_case
+    calls = []
+
+    def simulate(case, **kw):
+        calls.append(case)
+        result = _producer(case, **kw)
+        now[0] += 180 if late == "producer" else 179
+        return result
+
+    def staging(*args):
+        stage(*args)
+        if late == "stage":
+            now[0] += 1
+
+    def verify(*args, **kw):
+        result = _verify(*args, **kw)
+        if late == "verify":
+            now[0] += 1
+        return result
+
+    def record(session, key, name, status, *args):
+        transition(session, key, name, status, *args)
+        if status == "completed" and late == "transition":
+            now[0] += 1
+
+    monkeypatch.setattr(evidence.Publication, "stage", staging)
+    monkeypatch.setattr(validation, "verify_case", verify)
+    monkeypatch.setattr(store, "update_case", record)
+    assert not runtime.execute(job["id"], sessions=db[1], simulate=simulate, root=tmp_path)["accepted"]
+    assert calls == ["control"]
+    with db[1]() as session:
+        result = store.get(session, job["id"])
+        assert result["status"] == "timed_out" and result["outcome"] == "inconclusive"
+        assert [c["status"] for c in store.ordered(session, job["id"])] == ["failed", "skipped"]
+        assert session.scalar(select(store.versions)) is None
+        assert result["lease"] is None and result["heartbeat_at"] is None
+
+
+def test_history_cursor_bounds_and_off_page_detail(desk, db, monkeypatch):
+    client = desk()
+    jobs = []
+    for revision in range(7):
+        selection = dict(operation="reproduce", revision=revision)
+        preview = _post(client, "/preview", selection)
+        job = _post(client, "/jobs", dict(selection, preview_sha256=preview["preview_sha256"]), 201)
+        jobs.append(job["id"])
+        _post(client, "/jobs/" + job["id"] + "/cancel",
+              dict(revision=job["revision"], preview_sha256=job["preview_sha256"]))
+        runtime.reconcile_once(db[1])
+    path = BASE + "/jobs"
+    first = client.get(path).json()
+    assert first["revision"] == 7 and first["next_before"] == 3
+    assert [item["id"] for item in first["items"]] == jobs[:1:-1]
+    assert client.get(path + "?before=9&limit=5").json() == first
+    tail = client.get(path + "?before=3").json()
+    assert tail["next_before"] is None and [item["id"] for item in tail["items"]] == jobs[1::-1]
+    assert client.get(path + "/" + jobs[0]).json() == tail["items"][-1]
+    assert client.get(path + "?before=1").json() == dict(revision=7, items=[], next_before=None)
+    for query in ("limit=0", "limit=11", "before=-1", "before=1.1", "limit=2&limit=3", "offset=2"):
+        assert client.get(path + "?" + query).status_code == 422
+    one = client.get(path + "?limit=1")
+    monkeypatch.setattr(firmware_workbench, "HISTORY_BYTES", len(one.content))
+    assert client.get(path).json() == one.json() and one.json()["next_before"] == 7

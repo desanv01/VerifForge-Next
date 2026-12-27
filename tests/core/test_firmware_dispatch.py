@@ -1,9 +1,11 @@
 """Single-thread fault injection. No Redis connections, service or simulator."""
+from hashlib import sha256
+import json
 from types import SimpleNamespace
 import time
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from veriforge.core import firmware_profile as profile, firmware_runtime as runtime
 from veriforge.core import firmware_store as store
@@ -152,3 +154,46 @@ def test_drain_and_withdrawn_access_block_approval(desk, monkeypatch):
     monkeypatch.setattr(runtime, "current", lambda: {"compute": False})
     with pytest.raises(Conflict, match="workspace"):
         desk.approve(0)
+
+
+@pytest.mark.parametrize("fault", [
+    "absent", "kind", "key", "bad_key", "hash", "revision", "clock", "case", "reason", "duplicate", "attempt",
+])
+def test_claim_requires_the_exact_durable_approval(desk, tmp_path, fault):
+    key = desk.approve(0)
+    with desk.sessions.begin() as db:
+        job = store.get(db, key)
+        event = db.execute(select(store.events)).one()
+        identities = [dict(name=c["name"], campaign_id=c["campaign_id"], attempt_id=c["attempt_id"],
+                           parent_attempt_id=None) for c in store.ordered(db, key)]
+        body = dict(operation="reproduce", revision=0, preview_sha256=job["preview_sha256"])
+        expected = dict(kind="approved", revision=1, request_key=event.request_key, body=body, job_id=key,
+                        created_at=job["created_at"], cases=identities, workspace_id="a"*32, generation="b"*32,
+                        release_id="sha256:" + "c"*64, app_release="d"*40)
+        assert event.request_hash == sha256(json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if fault == "absent":
+            db.execute(store.events.delete())
+        elif fault == "duplicate":
+            store.emit(db, key, "approved", request_key=identifier(), request_hash=event.request_hash)
+        elif fault == "attempt":
+            db.execute(store.cases.update().where(store.cases.c.name == "control").values(attempt_id=identifier()))
+        else:
+            change = {"kind": dict(kind="claimed"), "key": dict(request_key="alternate-key"),
+                      "bad_key": dict(request_key=" "), "hash": dict(request_hash="0"*64),
+                      "revision": dict(revision=2), "clock": dict(created_at=event.created_at+1),
+                      "case": dict(name="bad"), "reason": dict(reason="forged")}[fault]
+            db.execute(store.events.update().values(**change))
+
+    calls = []
+    for _ in range(2):
+        assert not runtime.execute(key, sessions=desk.sessions, root=tmp_path,
+                                   simulate=lambda name, **kw: calls.append(name))["accepted"]
+    assert not calls
+    with desk.sessions() as db:
+        finished = store.get(db, key)
+        assert finished["status"] == "failed" and finished["outcome"] == "inconclusive"
+        assert finished["lease"] is finished["heartbeat_at"] is store.active_id(db) is None
+        assert all(c["status"] == "skipped" for c in store.ordered(db, key))
+        assert db.scalar(select(store.versions)) is None
+        assert db.scalar(select(store.artifacts)) is None
+        assert store.timeline(db, key)[-1]["kind"] == "failed"
