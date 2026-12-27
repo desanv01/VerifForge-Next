@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import hashlib
 import json
 from unittest.mock import Mock
+from unittest.mock import patch
 
 import pytest
 
@@ -22,7 +23,8 @@ finally:
 
 def test_isolated_profile_and_mounts():
     assert for_action("riscv-history") == RISCV
-    ws = StudyRuntime(dict(id="a" * 32, root=".", release={}, snapshot="test"), RISCV)
+    with patch("daily.runtime.local_path", side_effect=Path):
+        ws = StudyRuntime(dict(id="a" * 32, root=".", release={}, snapshot="test"), RISCV)
     assert ws.profile.api == "veriforge.api.riscv_workbench"
     assert ws.profile.simulator == "veriforge.core.riscv_transport"
     assert ws.profile.worker == "veriforge.core.riscv_runtime"
@@ -88,7 +90,8 @@ def test_release_switch_requires_prior_reader_compatibility():
 
 def test_failed_enable_does_not_leak_database(monkeypatch):
     services = {}
-    ws = StudyRuntime(dict(id="a" * 32, root=".", release={}, phase="ready", services=services), RISCV)
+    with patch("daily.runtime.local_path", side_effect=Path):
+        ws = StudyRuntime(dict(id="a" * 32, root=".", release={}, phase="ready", services=services), RISCV)
     ws.verify_install = Mock()
     ws.stop = Mock()
     ws.ensure_db = Mock(side_effect=lambda: services.update(db={"id": "db"}))

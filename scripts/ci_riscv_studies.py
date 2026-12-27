@@ -64,11 +64,31 @@ def stage(dest):
     return pins
 
 
+COMMON = {
+    "result.json", "experiment.json", "profile.json", "environment.json", "source-manifest.json",
+    "checker-manifest.json", "comparison.json", "retirement.json", "job.json", "smoke.o", "smoke.elf",
+    "smoke.bin", "dut/rvfi.json", "dut/results.xml", "dut/built.marker", "dut/execution.log",
+    "reference/commit.log", "reference/execution.log",
+}
+COMPILE_LOGS = {f"{p}/execution.log" for p in ("assembler", "compiler", "objcopy")}
+EXTRA = {"study-environment.json", "disassembly.json", "tools.json",
+         *("sources/" + n.removeprefix("targets/riscv/") for n in FIXED if n.startswith("targets/riscv/"))}
+
+
+def members(name):
+    owner = {"local-origin.json", "objdump.txt"} if name == "control" else set()
+    return COMMON | EXTRA | owner | ({"saved-program.json"} if name == "control-saved-replay" else COMPILE_LOGS)
+
+
 def check_output(out, image):
     paths = sorted(out.rglob("*"))
     check(all(not p.is_symlink() and (p.is_dir() or p.is_file() and p.stat().st_nlink == 1)
               for p in paths), "Nonregular output")
     check(sum(p.stat().st_size for p in paths if p.is_file()) < 32*1024**2-65536, "Evidence limit")
+    expected = {out / name / leaf for name in CASES for leaf in members(name)} | {out / "study.json"}
+    directories = {p for f in expected for p in f.parents if p != out and out in p.parents}
+    check({p for p in paths if p.is_file()} == expected and {p for p in paths if p.is_dir()} == directories,
+          "Unexpected evidence membership")
     proof = json.loads((out / "study.json").read_bytes())
     check(set(proof["cases"]) == set(CASES) and proof["release"] == image, "Case or release")
     for name in CASES:
@@ -81,9 +101,11 @@ def check_output(out, image):
         row = rvfi["events"][1]
         check((row["rvfi_order"], row["cycle"], row["rvfi_pc_rdata"], row["rvfi_rd_wdata"]) ==
               (1, 14, 0x80000004, 0x8000fef0 + int(mutant)), "First architectural conflict")
-    for name in CASES[2:]:
-        for leaf in ("smoke.o", "smoke.elf", "smoke.bin", "reference/commit.log", "dut/rvfi.json",
-                     "retirement.json", "comparison.json"):
+    for name in CASES[1:]:
+        equal = ("smoke.o", "smoke.elf", "smoke.bin", "reference/commit.log", "disassembly.json")
+        if name != "mutant":
+            equal += ("dut/rvfi.json", "retirement.json", "comparison.json")
+        for leaf in equal:
             check(digest(out / name / leaf) == digest(out / "control" / leaf), "Replay bytes")
 
 
@@ -132,9 +154,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
         pins = stage(Path(temp))
         check(not docker("ps", "-aq", "--filter", "name=^/"+name+"$"), "Occupied run name")
-        docker("buildx", "create", "--name", name, "--driver", "docker-container", "--platform", "linux/amd64",
-               "--driver-opt", f"image={BUILDKIT},memory=8g,memory-swap=8g,cpu-period=100000,cpu-quota=400000,restart-policy=no")
+        check(name not in docker("buildx", "ls", "--format", "{{.Name}}").splitlines(), "Occupied builder")
         try:
+            docker("buildx", "create", "--name", name, "--driver", "docker-container", "--platform", "linux/amd64",
+                   "--driver-opt", f"image={BUILDKIT},memory=8g,memory-swap=8g,cpu-period=100000,cpu-quota=400000,restart-policy=no")
             run(["buildx", "build", "--builder", name, "--load", "--platform", "linux/amd64",
                  "--provenance=false", "--progress", "plain", "--tag", name, temp], started+2100)
             limits = json.loads(docker("inspect", "buildx_buildkit_"+name+"0", "--format", "{{json .HostConfig}}"))
@@ -143,7 +166,9 @@ def main():
             image = docker("image", "inspect", name, "--format", "{{.Id}}")
             check(re.fullmatch("sha256:[a-f0-9]{64}", image), "Image identity")
         finally:
-            docker("buildx", "rm", name, limit=50)
+            if name in docker("buildx", "ls", "--format", "{{.Name}}").splitlines():
+                docker("buildx", "rm", name, limit=50)
+            check(name not in docker("buildx", "ls", "--format", "{{.Name}}").splitlines(), "Builder still present")
         end = min(time.monotonic()+480, started+2580)
         try:
             run(["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--name", name,
