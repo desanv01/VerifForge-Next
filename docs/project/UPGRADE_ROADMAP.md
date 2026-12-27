@@ -68,7 +68,7 @@ The inherited Phase A source work closed nine implementation packets. Inherited 
 | Cold restore and lifecycle recovery | [Track work](https://github.com/desanv01/VerifForge-Next/issues/3) | [VerifForge #5](https://github.com/desanv01/VerifForge/issues/5) |
 | Planner and live feedback | [Track work](https://github.com/desanv01/VerifForge-Next/issues/4) | [VerifForge #6](https://github.com/desanv01/VerifForge/issues/6) |
 | Evaluation, budgets and clean reproduction | [Track work](https://github.com/desanv01/VerifForge-Next/issues/5) | [VerifForge #7](https://github.com/desanv01/VerifForge/issues/7) |
-| Four-case RISC-V application | [Track work](https://github.com/desanv01/VerifForge-Next/issues/6) | [VerifForge #10](https://github.com/desanv01/VerifForge/issues/10) |
+| [Four-case RISC-V application](RISCV_STUDIES.md) | [Track work](https://github.com/desanv01/VerifForge-Next/issues/6) | [VerifForge #10](https://github.com/desanv01/VerifForge/issues/10) |
 | Firmware MMIO application | [Track work](https://github.com/desanv01/VerifForge-Next/issues/7) | [VerifForge #11](https://github.com/desanv01/VerifForge/issues/11) |
 | Vivado requirements and checked candidate | [Track work](https://github.com/desanv01/VerifForge-Next/issues/8) | [VerifForge #12](https://github.com/desanv01/VerifForge/issues/12) |
 | KiCad native export and exact facts | [Track work](https://github.com/desanv01/VerifForge-Next/issues/9) | [VerifForge #13](https://github.com/desanv01/VerifForge/issues/13) |
