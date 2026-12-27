@@ -1,0 +1,6 @@
+# Isolated Linux acceptance client. The controller supplies reviewed migrations via stdin.
+FROM python:3.12.13-slim
+RUN python -m pip install --no-cache-dir --disable-pip-version-check \
+    alembic==1.20.1 SQLAlchemy==2.1.6 "psycopg[binary]==3.3.6"
+USER 70:70
+ENTRYPOINT ["python"]

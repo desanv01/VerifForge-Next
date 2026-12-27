@@ -1,0 +1,31 @@
+name: Populated preservation
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    name: PostgreSQL 16 from ${{ matrix.revision }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ['13', '14', '15']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12.13'
+      - name: Prepare isolated tools
+        run: |
+          docker pull postgres@sha256:32ebb7185baf2c9d38f91684417d140c0745aeff5082dfbb62edb330c2af6197
+          docker build -t vf-preservation-client - < infra/app/Dockerfile.preservation
+      - name: Verify populated capture, A, adoption B, fresh C and refusal controls
+        run: python -I -B scripts/ci_preservation.py ${{ matrix.revision }}

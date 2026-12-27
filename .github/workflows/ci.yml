@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      preservation: ${{ steps.paths.outputs.preservation }}
       python: ${{ steps.paths.outputs.python }}
       web: ${{ steps.paths.outputs.web }}
       arithmetic: ${{ steps.paths.outputs.arithmetic }}
@@ -47,7 +48,7 @@ jobs:
           def classify(paths, force=False):
               shared = force or any(p.startswith('.github/workflows/') for p in paths)
               python = shared or any(
-                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/', 'scripts/daily/', 'scripts/execution/', 'scripts/guided/'))
+                  p.startswith(('src/', 'tests/', 'migrations/', 'targets/', 'infra/', 'scripts/daily/', 'scripts/execution/', 'scripts/guided/', 'scripts/preservation/'))
                   or p in ('pyproject.toml', 'uv.lock', 'alembic.ini', 'compose.daily.yaml',
                            'VerifForge-Next.cmd', 'scripts/veriforge.py', 'scripts/veriforge.ps1') for p in paths)
               web = shared or any(p.startswith('apps/web/') for p in paths)
@@ -98,7 +99,13 @@ jobs:
                   or p in ('scripts/ci_riscv_acceptance.py', 'scripts/ci_riscv_studies.py', 'scripts/check_riscv_linux.py',
                            'scripts/veriforge.py', 'infra/app/Dockerfile.riscv',
                            '.gitattributes', 'pyproject.toml', 'uv.lock') for p in paths)
-              return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic,
+              preservation = shared or any(
+                  p.startswith(('scripts/preservation/', 'tests/preservation/', 'migrations/',
+                                'apps/web/src/workbench/preservation/'))
+                  or p in ('scripts/ci_preservation.py', 'scripts/veriforge.py', 'alembic.ini',
+                           'src/veriforge/core/database.py', 'infra/app/Dockerfile.preservation',
+                           'apps/web/src/main.tsx', 'pyproject.toml', 'uv.lock') for p in paths)
+              return {'preservation': preservation, 'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic,
                       'axi_lite': axi_lite, 'guided': guided, 'riscv': riscv, 'firmware': firmware}
 
           base = os.environ.get('BASE_SHA', '')
@@ -309,10 +316,18 @@ jobs:
     permissions:
       contents: read
 
+  preservation:
+    name: Preservation
+    needs: changes
+    if: needs.changes.outputs.preservation == 'true'
+    uses: ./.github/workflows/preservation-acceptance.yml
+    permissions:
+      contents: read
+
   gate:
     name: CI gate
     if: always()
-    needs: [changes, python, web, fifo, arithmetic, axi_lite, firmware, guided, riscv]
+    needs: [changes, preservation, python, web, fifo, arithmetic, axi_lite, firmware, guided, riscv]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -329,7 +344,7 @@ jobs:
           if results['changes']['result'] != 'success':
               raise SystemExit('Change selection failed')
           selected = results['changes'].get('outputs', {})
-          for name in ('python', 'web', 'fifo', 'arithmetic', 'axi_lite', 'firmware', 'guided', 'riscv'):
+          for name in ('preservation', 'python', 'web', 'fifo', 'arithmetic', 'axi_lite', 'firmware', 'guided', 'riscv'):
               if selected.get(name) not in ('true', 'false'):
                   raise SystemExit('A selection output is missing')
               if selected[name] == 'true' and results[name]['result'] != 'success':
