@@ -38,6 +38,9 @@ with tarfile.open(fileobj=sys.stdin.buffer,mode='r|') as stream:
     stream.extractall('/tmp',filter='data')
 os.chdir('/tmp')
 sys.path.insert(0,'/tmp/src')
+import veriforge.core.database
+if veriforge.core.database.__file__!='/tmp/src/veriforge/core/database.py':
+    raise ValueError('Unexpected migration module')
 engine=sqlalchemy.create_engine('postgresql+psycopg://postgres@/veriforge?host=/var/run/postgresql')
 with engine.begin() as connection:
     guard=open('guard.sql',encoding='utf-8').read()
@@ -57,6 +60,8 @@ def require(value, message):
 def migration_input(base: Path, guard=''):
     """Only packaged migration dependencies enter the disposable SQL client."""
     files = [base / "alembic.ini", base / "src/veriforge/core/database.py",
+             base / "src/veriforge/__init__.py", base / "src/veriforge/core/__init__.py",
+             base / "src/veriforge/core/repair_models.py", base / "src/veriforge/core/eda_repair_models.py",
              base / "migrations/env.py", *sorted((base / "migrations/versions").glob("*.py"))]
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:

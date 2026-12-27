@@ -1,0 +1,131 @@
+"""Local, additive installation. Never alter the recorded or engineering release pointers."""
+import io
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from daily.install import git
+from daily.support import (HOME, ROOT, Hold, clean_environment, exclusive, files, invoke, local_path,
+                           read, require, save)
+
+STORE = HOME / "Preservation"
+SOURCES = ["alembic.ini","migrations","src/veriforge/core/database.py","scripts/preservation",
+           "src/veriforge/__init__.py","src/veriforge/core/__init__.py",
+           "src/veriforge/core/repair_models.py","src/veriforge/core/eda_repair_models.py"]
+ACTIONS = ("preservation-install","preservation-new","preservation-history")
+
+
+def install():
+    web = ROOT/"apps/web"
+    head = git("rev-parse","HEAD").decode().strip()
+    require(not git("status","--porcelain","--",*SOURCES,"apps/web","scripts/veriforge.py"),
+            "Use a committed release without local source changes.")
+    require(not list(web.glob(".env*")) and (web/"node_modules").is_dir(),
+            "Check reviewed local web dependencies and remove build overlays.")
+    dest = local_path(STORE/"Releases"/head)
+    marker = local_path(STORE/"Installations"/(head+".json"))
+    if not dest.exists() and not marker.exists():
+        npm = shutil.which("npm.cmd")
+        require(npm,"Install Node 24 and npm for the initial installation.")
+        print("Building reviewed Preservation Workbench",head,flush=True)
+        invoke([npm,"run","build"],cwd=web,step="Build preservation Workbench",limit=240)
+        require(not git("status","--porcelain","--","apps/web") and
+                git("rev-parse","HEAD").decode().strip()==head,"Build inputs changed.")
+        data = git("-c","core.autocrlf=false","archive",head,*SOURCES)
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
+            base = Path(staging)/"release"
+            base.mkdir()
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                require(all(i.isdir() or i.isfile() for i in archive),"Unsupported package member.")
+                archive.extractall(base,filter="data")
+            shutil.copytree(web/"dist",base/"web",symlinks=True)
+            record = dict(head=head,files=files(base))
+            base.rename(dest)
+            save(marker,record)
+    check_release(head)
+    save(local_path(STORE/"installed.json"),dict(head=head))
+    print("Installed",head,flush=True)
+
+
+def check_release(head):
+    require(re.fullmatch("[a-f0-9]{40}",head),"Invalid release.")
+    base = local_path(STORE/"Releases"/head)
+    record = read(local_path(STORE/"Installations"/(head+".json")))
+    require(record==dict(head=head,files=files(base)),"Installed preservation files changed.")
+    return base
+
+
+def launch(revision=None,run_id=None):
+    writer = revision is not None
+    if writer:
+        require(revision in ("13","14","15") and not run_id,"Choose one fresh revision.")
+        run_id = secrets.token_hex(16)
+        head = read(local_path(STORE/"installed.json"))["head"]
+    require(isinstance(run_id,str) and re.fullmatch("[0-9a-f]{32}",run_id),"Use the full rehearsal ID.")
+    root = local_path(STORE/"Runs"/run_id)
+    pointer = local_path(STORE/"Registry"/(run_id+".json"))
+    if writer:
+        base = check_release(head)
+        require(not pointer.exists() and not root.exists(),"Choose fresh storage.")
+        root.mkdir(parents=True)
+        (root/"vault").mkdir()
+        (root/"review").mkdir()
+        save(pointer,dict(id=run_id,revision=revision,release=head,phase="starting"))
+    else:
+        record = read(pointer)
+        head,revision = record["release"],record["revision"]
+        require(record["id"]==run_id and record["phase"]=="stopped"
+                and revision in ("13","14","15") and record["review"]==files(local_path(root/"review")),
+                "Session is unresolved or saved review changed. Retain it for inspection.")
+        base = check_release(head)
+    command = [sys.executable,"-I","-B",str(base/"scripts/preservation/entry.py"),str(root),run_id,
+               revision,head,"rehearsal" if writer else "history"]
+    code = subprocess.call(command,cwd=base,env=clean_environment())
+    require(code==0,"Session interrupted. Retain the rehearsal for inspection.")
+    if writer:
+        review = files(local_path(root/"review"))
+        require("journal.json" in review,"Journal unavailable. Retain the rehearsal.")
+        save(pointer,dict(id=run_id,revision=revision,release=head,phase="stopped",review=review))
+    else:
+        require(record["review"]==files(local_path(root/"review")),"Unexpected review change.")
+
+
+def run(action,revision=None,run_id=None):
+    try:
+        with exclusive(local_path(STORE/"controller.lock"),wait=1):
+            if action=="preservation-install" and not revision and not run_id:
+                install()
+            elif action=="preservation-new" and revision and not run_id:
+                launch(revision=revision)
+            elif action=="preservation-history" and run_id and not revision:
+                launch(run_id=run_id)
+            else:
+                raise Hold("Use preservation-new --revision 13, 14 or 15, or preservation-history --run-id ID.")
+        return 0
+    except Hold as exc:
+        print(str(exc))
+    except (OSError,ValueError,KeyError,TypeError):
+        print("Check installation, space and the saved rehearsal ID. Keep all retained evidence.")
+    return 1
+
+
+def menu():
+    print("\nPreservation and adoption    |    Original storage unavailable")
+    print("I   Install this release     N   New disposable rehearsal     R   Saved read-only history")
+    option = input("Choose I, N or R, or Enter to return: ").strip().lower()
+    if option=="i":
+        run("preservation-install")
+    if option=="n":
+        print("New private folder under",STORE/"Runs")
+        run("preservation-new",revision=input("Starting revision (13, 14 or 15): ").strip())
+    if option=="r":
+        for p in sorted((STORE/"Registry").glob("*.json")):
+            if re.fullmatch("[0-9a-f]{32}",p.stem):
+                print(p.stem)
+        run("preservation-history",run_id=input("Full run ID: ").strip())

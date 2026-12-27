@@ -104,6 +104,7 @@ jobs:
                                 'apps/web/src/workbench/preservation/'))
                   or p in ('scripts/ci_preservation.py', 'scripts/veriforge.py', 'alembic.ini',
                            'src/veriforge/core/database.py', 'infra/app/Dockerfile.preservation',
+                           'src/veriforge/core/repair_models.py', 'src/veriforge/core/eda_repair_models.py',
                            'apps/web/src/main.tsx', 'pyproject.toml', 'uv.lock') for p in paths)
               return {'preservation': preservation, 'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic,
                       'axi_lite': axi_lite, 'guided': guided, 'riscv': riscv, 'firmware': firmware}
