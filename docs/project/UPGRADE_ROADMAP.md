@@ -1,5 +1,9 @@
 # VerifForge Next upgrade roadmap
 
+## Firmware MMIO studies
+
+[Group 10](FIRMWARE_STUDIES.md) separates live, reviewed firmware execution from recorded STATUS inspection. [Issue 99](https://github.com/desanv01/VerifForge-Next/issues/99) tracks two approvals, the one-line register correction and seven executions. [Issue 7](https://github.com/desanv01/VerifForge-Next/issues/7) retains historical import.
+
 ## Guided FIFO studies
 
 [Group 08](https://github.com/desanv01/VerifForge-Next/pull/96) adds [Guided FIFO studies](GUIDED_FIFO.md). One approved first proposal can produce a real checked run, one separately approved follow-up and one exact tool replay. The follow-up stays unexecuted. [Issue #4](https://github.com/desanv01/VerifForge-Next/issues/4) tracks installed and provider qualification separately from scripted CI.
