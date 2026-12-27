@@ -19,10 +19,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check out the exact tested revision and run four real RV32I cases
+      - name: Verify the tested revision and run four real installed RV32I cases
         env:
           VF_RISCV_GATE: successor-four-case-v1
-        run: python3 scripts/ci_riscv_acceptance.py
+        run: python3 -I -B scripts/ci_riscv_studies.py
       - name: Upload only curated bounded evidence
         id: evidence
         if: always()
@@ -48,6 +48,6 @@ jobs:
           import json, os
           print(json.dumps({k:os.environ.get(k) for k in ('ARTIFACT_OUTCOME','ARTIFACT_ID','ARTIFACT_URL','ARTIFACT_DIGEST')}))
           if os.environ.get('ARTIFACT_OUTCOME') != 'success':
-              print('Evidence upload unavailable; bounded RISCV_CI_RECEIPT is in the job log. No quota increase or image publication attempted.')
+              print('Missing required RISC-V evidence artifact. This gate stays open.')
               raise SystemExit(1)
           PY

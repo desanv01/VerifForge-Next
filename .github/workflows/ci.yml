@@ -84,7 +84,8 @@ jobs:
                                 'src/veriforge/contracts/', 'src/veriforge/rtl/', 'targets/riscv/', 'tests/riscv/',
                                 'infra/riscv/', 'infra/app/riscv/', 'scripts/execution/', 'scripts/daily/',
                                 'tests/acceptance/test_riscv', 'apps/web/src/workbench/riscv/'))
-                  or p in ('scripts/ci_riscv_acceptance.py', 'scripts/veriforge.py', 'infra/app/Dockerfile.riscv',
+                  or p in ('scripts/ci_riscv_acceptance.py', 'scripts/ci_riscv_studies.py', 'scripts/check_riscv_linux.py',
+                           'scripts/veriforge.py', 'infra/app/Dockerfile.riscv',
                            '.gitattributes', 'pyproject.toml', 'uv.lock') for p in paths)
               return {'python': python, 'web': web, 'fifo': fifo, 'arithmetic': arithmetic,
                       'axi_lite': axi_lite, 'guided': guided, 'riscv': riscv}
