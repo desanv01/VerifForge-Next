@@ -274,7 +274,13 @@ def export_evidence(work, source, destination):
 
 def main():
     global CANCELLED
-    require(os.name == 'posix' and os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and os.environ.get('GITHUB_REPOSITORY') == 'desanv01/VerifForge', 'hosted manual CI only; no local execution')
+    require(os.name == 'posix' and os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('GITHUB_EVENT_NAME') in ('workflow_dispatch','pull_request','push')
+            and os.environ.get('GITHUB_REPOSITORY') == 'desanv01/VerifForge-Next'
+            and os.environ.get('VF_RISCV_GATE') == 'successor-four-case-v1',
+            'hosted manual or selected successor CI only; no local execution')
+    require(subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+            == os.environ.get('GITHUB_SHA'), 'runner checkout differs from event SHA')
     require(os.getuid() != 0, 'nonroot host runner required')
     for sig in (signal.SIGINT,signal.SIGTERM):
         signal.signal(sig,lambda *_:globals().__setitem__('CANCELLED',True))
