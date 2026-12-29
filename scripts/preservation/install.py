@@ -17,10 +17,11 @@ STORE = HOME / "Preservation"
 SOURCES = ["alembic.ini","migrations","src/veriforge/core/database.py","scripts/preservation",
            "src/veriforge/__init__.py","src/veriforge/core/__init__.py",
            "src/veriforge/core/repair_models.py","src/veriforge/core/eda_repair_models.py"]
-ACTIONS = ("preservation-install","preservation-new","preservation-history")
+ACTIONS = ("preservation-install","preservation-new","preservation-history",
+           "preservation-archive-install","preservation-archive")
 
 
-def install():
+def install(*, archive=False):
     web = ROOT/"apps/web"
     head = git("rev-parse","HEAD").decode().strip()
     require(not git("status","--porcelain","--",*SOURCES,"apps/web","scripts/veriforge.py"),
@@ -41,15 +42,16 @@ def install():
         with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
             base = Path(staging)/"release"
             base.mkdir()
-            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-                require(all(i.isdir() or i.isfile() for i in archive),"Unsupported package member.")
-                archive.extractall(base,filter="data")
+            with tarfile.open(fileobj=io.BytesIO(data)) as package:
+                require(all(i.isdir() or i.isfile() for i in package),"Unsupported package member.")
+                package.extractall(base,filter="data")
             shutil.copytree(web/"dist",base/"web",symlinks=True)
             record = dict(head=head,files=files(base))
             base.rename(dest)
             save(marker,record)
     check_release(head)
-    save(local_path(STORE/"installed.json"),dict(head=head))
+    # An archive-only installation never moves a rehearsal or study pointer.
+    save(local_path(STORE/("archive-release.json" if archive else "installed.json")),dict(head=head))
     print("Installed",head,flush=True)
 
 
@@ -110,11 +112,33 @@ def launch(revision=None,run_id=None):
         require(record["review"]==files(local_path(root/"review")),"Unexpected review change.")
 
 
+def archive_session():
+    """Open only the locally registered, custodian-published review copy."""
+    home = local_path(STORE/"Historical")
+    pointer = local_path(home/"adopted.json")
+    registration = read(pointer)
+    require(isinstance(registration, dict) and registration.keys() == {"id", "sha256"}
+            and isinstance(registration["id"], str) and re.fullmatch("[0-9a-f]{32}", registration["id"])
+            and isinstance(registration["sha256"], str) and re.fullmatch("[0-9a-f]{64}", registration["sha256"]),
+            "Invalid archive registration. Keep the workspace for inspection.")
+    local_path(home/registration["id"])
+    head = read(local_path(STORE/"archive-release.json"))["head"]
+    base = check_release(head)
+    entry = base/"scripts/preservation/entry.py"
+    require((entry.parent/"historical.py").is_file(), "Install the archive reader first.")
+    command = [sys.executable, "-I", "-B", str(entry), "archive"]
+    code = subprocess.call(command, cwd=base, env=clean_environment())
+    require(code == 0 and registration == read(pointer),
+            "Historical archive unavailable or changed. Retain it for inspection.")
+
+
 def run(action,revision=None,run_id=None):
     try:
         with exclusive(local_path(STORE/"controller.lock"),wait=1):
-            if action=="preservation-install" and not revision and not run_id:
-                install()
+            if action in ("preservation-install", "preservation-archive-install") and revision is None and run_id is None:
+                install(archive=action=="preservation-archive-install")
+            elif action == "preservation-archive" and revision is None and run_id is None:
+                archive_session()
             elif action=="preservation-new" and revision and not run_id:
                 launch(revision=revision)
             elif action=="preservation-history" and run_id and not revision:
@@ -130,9 +154,12 @@ def run(action,revision=None,run_id=None):
 
 
 def menu():
-    print("\nPreservation and adoption    |    Original storage unavailable")
+    print("\nPreservation and adoption")
+    print("A   Historical archive       |   Private, read-only")
     print("I   Install this release     N   New disposable rehearsal     R   Saved read-only history")
-    option = input("Choose I, N or R, or Enter to return: ").strip().lower()
+    option = input("Choose A, I, N or R, or Enter to return: ").strip().lower()
+    if option=="a":
+        run("preservation-archive")
     if option=="i":
         run("preservation-install")
     if option=="n":

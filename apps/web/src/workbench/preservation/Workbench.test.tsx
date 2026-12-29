@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { Download, Operation, Stage, State } from './api'
+import type { Archive, Campaign, Download, Operation, Stage, State } from './api'
 import { PreservationWorkbench } from './Workbench'
 
 const sha = 'a'.repeat(64)
@@ -49,8 +49,134 @@ async function pair(s: State, writer = true) {
   answer({state:s,writer,token:'test-token',csrf:'test-proof',expiresAt})
   render(<PreservationWorkbench/>)
   submit('Pairing code','Pair')
-  await screen.findByRole('heading',{name:'Preservation and adoption'})
+  await screen.findByRole('heading',{name:s.provenance === 'historical' ? 'Historical archive' : 'Preservation and adoption'})
 }
+
+function archive(): Archive {
+  const campaigns: Campaign[] = ['first','child','draft-id','cancelled-id','last'].map((id, i) => ({
+    id, version:id, sha256:sha, parent:i === 1 ? 'first' : '', project:i === 4 ? 'second' : 'demo',
+    adapter:'rtl.fifo.v1', experiment:'experiment-' + i, attempt:i === 2 ? '' : 'attempt-' + i,
+    events:i, findings:i === 0 ? 1 : 0, artifacts:i === 2 || i === 3 ? [] : [id + '-log'],
+    execution:i === 3 ? 'cancelled' : i === 2 ? 'draft' : 'completed',
+    verdict:i === 0 ? 'design_mismatch' : i === 2 || i === 3 ? 'none' : 'pass_within_scope',
+  }))
+  return {
+    ...state('15'), provenance:'historical', adoption:'accepted', decision:'read-only', integrity:'match', nextStage:null,
+    evidence:{
+      investigations:campaigns, quarantine:[{id:'unknown-id',reason:'Unlinked sample'}],
+      checks:[{name:'Saved associations',expected:'2',observed:'2',match:true}],
+      summary:{'Example digest':sha}, tables:[{name:'sample_table',rows:5,sha256:sha}],
+      downloads:['first-log.txt','child-log.zip','verification.json','evidence.zip','last-log.json'].map(name => ({
+        id:name.split('.')[0], name, size:3, sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      })),
+    },
+  }
+}
+
+describe('private historical archive', () => {
+  it('opens only the reader and follows campaign links across filtered results', async () => {
+    await pair(archive(), false)
+    expect(screen.getByText('Accepted')).toBeVisible()
+    expect(screen.queryByText(/rehearsal|synthetic|not started/i)).toBeNull()
+    expect(screen.queryByRole('button',{name:/Stages|Approve|Preview|Cancel at/})).toBeNull()
+    const region = screen.getByRole('region',{name:'Selected campaign'})
+    const selected = within(region)
+    expect(selected.getByText('Completed')).toBeVisible()
+    expect(selected.getByText('Design mismatch')).toBeVisible()
+    expect(selected.getByText('Plan hash · SHA-256')).toBeVisible()
+    const search = screen.getByLabelText('Search investigations')
+    fireEvent.change(search,{target:{value:'attempt-1'}})
+    fireEvent.keyDown(search,{key:'Enter'})
+    expect(region).toHaveFocus()
+    expect(selected.getByText('Pass within scope')).toBeVisible()
+    fireEvent.click(selected.getByText('first'))
+    expect(search).toHaveValue('')
+    fireEvent.click(selected.getByText('child'))
+    expect(selected.getByText('attempt-1')).toBeVisible()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('distinguishes drafts from completed campaigns and keeps selection across views', async () => {
+    await pair(archive(),false)
+    const selected = within(screen.getByRole('region',{name:'Selected campaign'}))
+    fireEvent.click(screen.getByText('Campaign draft-id'))
+    expect(selected.getByText('No attempt')).toBeVisible()
+    expect(selected.queryByRole('button',{name:/Download/})).toBeNull()
+    fireEvent.click(screen.getByText('Campaign cancelled-id'))
+    expect(selected.getByText('Cancelled')).toBeVisible()
+    expect(selected.getByText('No verdict')).toBeVisible()
+    fireEvent.click(screen.getByText('Next'))
+    expect(selected.getByText('Pass within scope')).toBeVisible()
+    fireEvent.click(screen.getByText('Dark theme'))
+    expect(screen.getByText('Light theme')).toBeVisible()
+    fireEvent.click(screen.getByText('Comparison'))
+    fireEvent.click(screen.getByText('Investigations',{selector:'button'}))
+    expect(selected.getByText('last')).toBeVisible()
+  })
+
+  it('provides comparison and metadata-only quarantine without fetching files', async () => {
+    await pair(archive(),false)
+    fireEvent.click(screen.getByText('Comparison'))
+    fireEvent.click(button('Saved associations'))
+    expect(button('Copy Expected')).toBeVisible()
+    expect(button('Copy Example digest')).toBeVisible()
+    fireEvent.click(button('Quarantine'))
+    expect(screen.getByText('Unlinked sample')).toBeVisible()
+    expect(screen.getByText(/Metadata only/)).toBeVisible()
+    expect(screen.queryByRole('button',{name:/Download /})).toBeNull()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('verifies campaign and archive downloads separately, then freezes if provenance changes', async () => {
+    const s = archive()
+    await pair(s,false)
+    const save = vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(() => {})
+    vi.stubGlobal('URL',class extends URL { static createObjectURL = () => 'blob:verified'; static revokeObjectURL = vi.fn() })
+    async function download(i: number, path: string) {
+      const file = s.evidence.downloads[i]
+      request.mockResolvedValueOnce(new Response('abc',{headers:{
+        ETag:'"'+file.sha256+'"','Content-Disposition':'attachment; filename="'+file.name+'"',
+        'Content-Length':'3','Cache-Control':'no-store',
+      }}))
+      fireEvent.click(button('Download ' + file.name))
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(i))
+      expect(request.mock.calls[i][0]).toBe('/api/preservation/' + path)
+      expect(request.mock.calls[i][1]).toMatchObject({method:'GET',headers:{'If-Match':'"'+file.sha256+'"'}})
+    }
+    fireEvent.click(button('child'))
+    fireEvent.change(screen.getByLabelText('Search campaign files'),{target:{value:'child-log'}})
+    await download(1, 'versions/child/downloads/child-log')
+    fireEvent.click(button('Downloads'))
+    expect(screen.getAllByRole('button',{name:/Download /})).toHaveLength(2)
+    await download(2, 'downloads/verification')
+    await download(3, 'downloads/evidence')
+    answer(state('15'))
+    fireEvent.click(button('Refresh'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Results are stale')
+    expect(button('Download evidence.zip')).toBeDisabled()
+    expect(screen.queryByRole('button',{name:'Stages'})).toBeNull()
+  })
+
+  it.each(['writer','stage','wrong owner','missing parent','exposed quarantine','extra download','wrong revision',
+    'draft verdict','failed comparison'])(
+    'rejects unsafe archive pairing for %s', async fault => {
+      const s = archive()
+      if (fault === 'stage') s.nextStage = 'capture'
+      if (fault === 'wrong owner') s.evidence.investigations[1].artifacts = ['first-log']
+      if (fault === 'missing parent') s.evidence.investigations[1].parent = 'missing'
+      if (fault === 'exposed quarantine') s.evidence.quarantine![0].id = 'first-log'
+      if (fault === 'extra download') s.evidence.downloads.push({...s.evidence.downloads[0],id:'extra',name:'extra.txt'})
+      if (fault === 'draft verdict') s.evidence.investigations[2].verdict = 'design_mismatch'
+      if (fault === 'failed comparison') s.evidence.checks![0].match = false
+      if (fault === 'wrong revision') s.revision = '13'
+      answer({state:s,writer:fault === 'writer',token:'test-token',csrf:'test-proof',expiresAt})
+      render(<PreservationWorkbench/>)
+      submit('Pairing code','Pair')
+      expect(await screen.findByRole('alert')).toHaveTextContent('could not be verified')
+      expect(screen.queryByRole('navigation')).toBeNull()
+      expect(request).toHaveBeenCalledTimes(1)
+    })
+})
 
 describe('local preservation rehearsal', () => {
   it.each(['13','14','15'] as const)('requires a fresh scoped preview for revision %s', async revision => {

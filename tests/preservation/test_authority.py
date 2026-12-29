@@ -122,8 +122,10 @@ def test_forged_child_command_cannot_start_work_and_pipe_closes(forgery):
     thread.start()
     with client:
         client.send_bytes(journal.encoded(forgery))
-        assert client.poll(3)
-        with pytest.raises((EOFError, OSError)):
+        # Windows can surface a closed pipe in PeekNamedPipe during poll,
+        # before recv_bytes has a chance to observe the same closure.
+        with pytest.raises((EOFError, BrokenPipeError)):
+            assert client.poll(3)
             client.recv_bytes()
     thread.join(timeout=3)
     assert not thread.is_alive() and issues and stop.is_set() and not calls

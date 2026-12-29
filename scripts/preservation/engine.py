@@ -10,8 +10,9 @@ import time
 from contextlib import contextmanager
 
 from .census import REVISIONS
+from .pg_tools import ALPINE_IMAGE, ALPINE_TOOLS
 
-PG = "sha256:32ebb7185baf2c9d38f91684417d140c0745aeff5082dfbb62edb330c2af6197"
+PG = ALPINE_IMAGE
 TOOLS = "sha256:42fcbcf500b8bc5755ab55af0698bcd97088a035cfcec9979e69171b11ec8147"
 DATA = "/var/lib/postgresql/data"
 SOCKET = "/var/run/postgresql"
@@ -21,12 +22,12 @@ ALTER ROLE vf_reader SET default_transaction_read_only=on;
 GRANT pg_read_all_data TO vf_reader;
 """
 # Peer maps Linux 'postgres' to the maintenance role. No password or network listener.
-INIT = """
+INIT = f"""
 test -z "$(ls -A "$PGDATA")"
-initdb -D "$PGDATA" --auth-local=peer --auth-host=reject --locale=C -E UTF8 >/dev/null
+{ALPINE_TOOLS['initdb']} -D "$PGDATA" --auth-local=peer --auth-host=reject --locale=C -E UTF8 >/dev/null
 """
-START = """
-exec postgres -c listen_addresses='' -c unix_socket_directories=/var/run/postgresql \
+START = f"""
+exec {ALPINE_TOOLS['postgres']} -c listen_addresses='' -c unix_socket_directories=/var/run/postgresql \
  -c statement_timeout=90000 -c idle_in_transaction_session_timeout=60000
 """
 MIGRATOR = """
@@ -218,7 +219,7 @@ class Database:
         self.engine, self.cid = engine, cid
 
     def sql(self, statement, db="veriforge"):
-        return self.engine.text("exec","-i",self.cid,"psql","-X","-qAt","-v","ON_ERROR_STOP=1",
+        return self.engine.text("exec","-i",self.cid,ALPINE_TOOLS["psql"],"-X","-qAt","-v","ON_ERROR_STOP=1",
                                 "-U","postgres","-d",db,data=statement.encode(),timeout=110)
 
     def prove_withdrawal(self):

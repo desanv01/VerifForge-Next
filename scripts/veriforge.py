@@ -211,7 +211,7 @@ def menu(args):
         print(" I  RISC-V studies       |   PicoRV32, Spike and program replay")
         print(" M  Firmware MMIO       |   Boot, STATUS transfers and repair")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
-        print(" H  Preservation        |   Populated rehearsals and saved history")
+        print(" H  Preservation        |   Historical archive and rehearsals")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
             return 0
