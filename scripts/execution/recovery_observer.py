@@ -98,6 +98,28 @@ def _intersects(source, root):
     return (path + "/").startswith(expected + "/") or (expected + "/").startswith(path + "/")
 
 
+def attachments(ids):
+    """Bound Windows argument length while accounting for every inspected ID."""
+    require(ids and len(ids) == len(set(ids)) and all(re.fullmatch("[a-f0-9]{64}", key) for key in ids),
+            "Ambiguous container inventory.")
+    # One full ID needs 65 characters. Leave room for client paths and options.
+    for offset in range(0, len(ids), 96):
+        batch = ids[offset:offset + 96]
+        pending = set(batch)
+        rows = cli("inspect", "--type", "container", "--format", "{{.Id}}|{{json .Mounts}}",
+                   *batch, limit=15)
+        for line in rows.splitlines():
+            key, separator, raw = line.partition("|")
+            require(separator and key in pending, "Unrecognized or repeated attachment identity.")
+            pending.remove(key)
+            mounts = json.loads(raw)
+            require(isinstance(mounts, list) and all(isinstance(row, dict) and row.get("Type") in
+                    {"volume", "bind", "tmpfs", "image", "cluster", "npipe"} for row in mounts),
+                    "Invalid container mount inventory.")
+            yield key, mounts
+        require(not pending, "Incomplete attachment inventory.")
+
+
 def isolation(ws):
     """Compare registered volumes and all current attachment IDs without reading container environments."""
     require(engine() == ws.release["engine"], "Study engine changed.")
@@ -116,18 +138,16 @@ def isolation(ws):
     consumers = {k: set() for k in expected}
     allowed = {data["id"] for data in services.values()}
     ids = cli("ps", "-aq", "--no-trunc", limit=8).splitlines()
-    require(allowed <= set(ids) and all(re.fullmatch("[a-f0-9]{64}", key) for key in ids),
-            "Missing role or ambiguous container.")
-    for line in cli("inspect", "--type", "container", "--format", "{{.Id}}|{{json .Mounts}}",
-                    *ids, limit=15).splitlines():
-        key, mounts = line.split("|", 1)
-        for row in json.loads(mounts) or []:
+    require(allowed <= set(ids), "Missing study role.")
+    for key, mounts in attachments(ids):
+        for row in mounts:
             if row.get("Name") in consumers:
                 consumers[row["Name"]].add(key)
             if key not in allowed and row.get("Type") == "bind":
                 require(not any(_intersects(row["Source"], root) for root in (ws.root, ws.record.parent / ws.owner)),
                         "Unrelated access to recovery storage.")
-    require(consumers == expected, "Study volume attachment changed.")
+    require(consumers == expected and set(ids) == set(cli("ps", "-aq", "--no-trunc", limit=8).splitlines()),
+            "Study volume attachment or inventory changed.")
     return {k: sorted(v) for k, v in consumers.items()}
 
 
