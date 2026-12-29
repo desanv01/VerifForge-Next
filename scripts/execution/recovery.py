@@ -235,6 +235,29 @@ def _run(ws, op):
     return dict(state=result["state"], expires_at=result["expires_at"], case_id=result["id"])
 
 
+def _verify_controller(release, op):
+    """Keep old evidence bound to its producing release. Never upgrade its execution grant."""
+    actual = decisions.controller_inputs()
+    if release["controller"] == actual:
+        return
+    prior = release["controller"]
+    require(op in ("history", "restore") and release["profile"] == "recovery"
+            and release["head"] == "78fc8adadc3fdd8ac2c48dbd0f84495b7086b02f"
+            and digest(json.dumps(prior, sort_keys=True).encode())
+            == "06a41395fbf59a2e9d5acf47e1c44c07e582a2fdc7d02e4c859dea2f7474a5bf",
+            "This operation requires the exact installed recovery controller.")
+    # Both installations must remain registered. The new reader may differ
+    # only in the census and this read-only admission check.
+    installed = read(RECOVERY.installed)
+    require(re.fullmatch("[0-9a-f]{40}", installed["head"]) and installed["head"] != release["head"]
+            and installed["controller"] == actual and prior.keys() == actual.keys()
+            and {p for p in prior if prior[p] != actual[p]} == {"scripts/daily/backup.py",
+                                                                 "scripts/execution/recovery.py"}
+            and all(installed[k] == release[k] for k in ("engine", "profile", "pg", "compose", "policy"))
+            and installed == read(RECOVERY.storage / "Installations" / (installed["head"] + ".json")),
+            "Install the reviewed recovery reader before reopening this release.")
+
+
 def perform(args, op):
     require(not args.online and not args.packet and not getattr(args, "rehearsal", False),
             "Recovery uses the reviewed offline release only.")
@@ -261,13 +284,17 @@ def perform(args, op):
                                                      (metadata["release"]["head"] + ".json")),
                         "Restore requires the original release.")
             release = metadata["release"] if source else read(RECOVERY.installed)
-            require(release["controller"] == decisions.controller_inputs(), "Check the installed controller.")
+            _verify_controller(release, op)
             ws = create(root, identity, source, RECOVERY, rehearsal=op == "drill")
             try:
                 setup(ws)
             finally:
                 if ws.state["phase"] == "ready":
                     ws.stop()
+                elif (op == "restore" and ws.state["phase"] in ("initialized", "schema")
+                      and set(ws.state["services"]) == {"db"}):
+                    # Keep the unadmitted copy for diagnosis, without serving it or leaving a writer.
+                    Runtime.stop(ws)
             if op == "drill":
                 _reference(ws)
                 snap = snapshot(ws)
@@ -281,7 +308,7 @@ def perform(args, op):
         private_storage(RECOVERY.storage, ws.root, ws.control, ws.record, ws.root / "Receipts", ws.root / "Quarantine")
         ws.verify_install()
         if op not in ("stop", "inspect"):
-            decisions.check_controller(ws)
+            _verify_controller(ws.release, op)
         return _run(ws, op)
 
 def menu(args, display):
