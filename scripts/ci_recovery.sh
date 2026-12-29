@@ -10,6 +10,9 @@ head=$(git rev-parse HEAD)
 owned=()
 settle() {
   local i id
+  if [[ -n "${database:-}" ]]; then
+    docker logs "$database" 2>&1 | sed -nE 's/^.*ERROR:  (permission denied for (table|relation|sequence) [a-z_]+|Invalid recovery (transition|event)).*$/PostgreSQL: \1/p' || true
+  fi
   for ((i=${#owned[@]}-1; i>=0; i--)); do
     id=${owned[i]}
     docker stop --time -1 "$id" >/dev/null
@@ -123,6 +126,25 @@ api=$id
 client() { docker exec -i --user 4:70 "$api" python -B - "$@" <"$ci"; }
 client deny
 python3 "$ci" observe "$work/control" "$database" "$broker" "$sim" "$worker" "$api"
+# Exercise the same permissions in a rollback-only transaction first. If
+# PostgreSQL refuses it, expose only the SQLSTATE and code locations.
+docker exec -i --user 2:2 "$api" python -B - <<'PY'
+from uuid import uuid4
+import traceback
+from veriforge.core import database, recovery_runtime, recovery_store as store
+try:
+    launch = recovery_runtime.current()
+    with database.session_factory(database.make_engine())() as s:
+        case = store.lock_case(s, launch)
+        body = dict(workspace_id=launch['workspace_id'], generation=launch['generation'], version=0)
+        store.apply_request(s, case, launch, 'submit', str(uuid4()), body, root='/artifacts', ready=lambda _: None)
+        assert case.version == 1 and case.state == 'control'
+        s.rollback()
+except Exception as exc:
+    print(type(exc).__name__, getattr(getattr(exc, 'orig', None), 'sqlstate', None))
+    print([(frame.name, frame.lineno) for frame in traceback.extract_tb(exc.__traceback__) if '/veriforge/' in frame.filename])
+    raise SystemExit(1) from None
+PY
 client run
 # Match the one approved RQ job to its SQL claim, without reading the broker body.
 job=$(echo "SELECT delivery->>'job_id' FROM recovery_cases" | db veriforge)

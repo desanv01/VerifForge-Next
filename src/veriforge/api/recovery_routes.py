@@ -182,10 +182,15 @@ def router(sessions, access, root):
     @api.get("/recovery/readiness")
     def readiness():
         with read() as (_, case):
+            observed = _observer(launch)
+            if observed and observed["ready"] and case.state in ("fresh", "authorized", "replacement"):
+                capability = "export" if case.state == "replacement" else "simulation"
+                if not _admissible(observed, capability):
+                    observed.update(ready=False, reason="Waiting for current idle roles, resources and queue evidence.")
             return {**{k: launch[k] for k in ("workspace_id", "generation", "mode", "restored", "compute",
                                                 "versions", "capacity")},
                     "case_id": case.id, "checked_at": time.time(), "health": access.runtime.readiness(),
-                    "observed": _observer(launch)}
+                    "observed": observed}
 
     @api.get("/recovery/cases/{case_id}")
     def selected(case_id: str):
