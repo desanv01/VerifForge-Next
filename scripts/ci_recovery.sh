@@ -75,6 +75,13 @@ DO $$ BEGIN
     UPDATE attempts SET result='{}';
     RAISE EXCEPTION 'Unexpected publication rights';
 EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
+-- The ORM must flush all fields and the incremented version together.
+DO $$ BEGIN
+    UPDATE recovery_cases SET generation=repeat('a',32);
+    RAISE EXCEPTION 'Unexpected partial admission';
+EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Invalid recovery transition' THEN RAISE; END IF;
+END $$;
 RESET ROLE;
 SET ROLE vf_worker;
 DO $$ BEGIN
@@ -138,17 +145,22 @@ SELECT (SELECT count(*) FROM campaigns), (SELECT count(*) FROM experiments),
        (SELECT count(*) FROM dispatches WHERE sent_at IS NOT NULL AND error IS NULL),
        (SELECT count(*) FROM findings WHERE attempt_id=a.id),
        (SELECT count(*) FROM replay_links), (SELECT count(*) FROM evidence_exports),
-       (SELECT string_agg(action,',' ORDER BY version) FROM recovery_events),
-       (SELECT string_agg(kind,',' ORDER BY sequence) FROM run_events WHERE kind IN
-          ('attempt.running','attempt.checking','attempt.completed','fifo.published')),
+       (SELECT string_agg(actor||'.'||action,',' ORDER BY version) FROM recovery_events),
+       (SELECT string_agg(kind,',' ORDER BY sequence) FROM run_events),
        a.execution_status, a.verdict, json_array_length(a.result->'trace'),
        a.result->'failure_signature'->>'first_cycle', c.delivery->>'acknowledged',
        c.delivery->>'lease_sha256'=encode(sha256(convert_to(a.lease,'UTF8')),'hex')
   FROM recovery_cases c JOIN attempts a ON a.id=c.original_id AND a.id=c.delivery->>'ident'
- WHERE c.state='control' AND c.version=3 AND c.delivery->>'role'='C' AND c.delivery->>'worker'='vf-recovery-'||c.generation;
+  JOIN recovery_events s ON s.case_id=c.id AND s.version=1 AND s.generation=c.generation
+  JOIN recovery_events r ON r.case_id=c.id AND r.version=2 AND r.generation=c.generation
+  JOIN recovery_events k ON k.case_id=c.id AND k.version=3 AND k.generation=c.generation
+ WHERE c.state='control' AND c.version=3 AND c.delivery->>'role'='C' AND c.delivery->>'worker'='vf-recovery-'||c.generation
+   AND c.delivery->>'case_id'=c.id AND c.delivery->>'kind'='attempt' AND c.delivery->>'version'='2'
+   AND s.payload->>'attempt_id'=a.id AND k.payload::jsonb=c.delivery::jsonb
+   AND r.payload::jsonb=(k.payload::jsonb || '{"acknowledged":false}'::jsonb);
 COMMIT;
 SQL
-)" = '1|1|1|1|1|1|0|0|submit,reserve_attempt,ack_attempt|attempt.running,attempt.checking,attempt.completed,fifo.published|completed|design_mismatch|18|14|true|t'
+)" = '1|1|1|1|1|1|0|0|api.submit,worker.reserve_attempt,worker.ack_attempt|campaign.created,fifo.draft,attempt.queued,fifo.admitted,attempt.running,attempt.checking,attempt.completed,fifo.published|completed|design_mismatch|18|14|true|t'
 echo "SELECT json_build_object('workspace_id',workspace_id,'case_id',id,'generation',generation,'version',version,
   'expires_at',floor(extract(epoch FROM now()))::bigint+240,
   'receipt_sha256',encode(sha256(convert_to(delivery::text,'UTF8')),'hex')) FROM recovery_cases" |

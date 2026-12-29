@@ -109,8 +109,11 @@ def event(session, case, action):
 
 
 def record(session, case, action, actor, payload, *, key=None, digest=None):
-    case.version += 1
-    session.flush()  # The DB trigger checks against the updated case, even for worker receipts.
+    # Campaign locks expire ORM state. Loading an expired version must never
+    # send a partial case update before the version increment.
+    with session.no_autoflush:
+        case.version += 1
+    session.flush()  # The DB trigger checks the version on every update.
     item = RecoveryEvent(case_id=case.id, version=case.version, action=action, actor=actor,
                          generation=case.generation, payload=payload, request_key=key,
                          request_sha256=digest or service.digest(payload))
@@ -129,9 +132,20 @@ def check_grant(session, case, action):
     return grant.payload
 
 
-def require_authority(session, case, launch):
+def require_authority(session, case, launch, *, checkpoint_heartbeat=False):
     """Called with the case locked before any worker effect."""
     role = ACTIVE.get(case.state)
+    if checkpoint_heartbeat and case.state == "signaling":
+        # Keep exactly A's heartbeat alive while the host proves this same
+        # started execution. Signal intent never enables another delivery.
+        proof, intent = event(session, case, "checkpoint"), event(session, case, "intent")
+        require(proof and intent and intent.actor == "host" and proof.actor == "worker"
+                and proof.generation == intent.generation == case.generation
+                and intent.version == case.version == proof.version + 1
+                and proof.payload["ident"] == intent.payload["attempt_id"] == case.original_id
+                and proof.payload["job_id"] == intent.payload["job_id"]
+                and epoch_now(session) < min(proof.payload["deadline"], proof.payload["rq_deadline"]))
+        role = "A"
     require(role and writable(launch) and case.workspace_id == launch["workspace_id"]
             and case.generation == launch["generation"] and case.mode == launch["mode"]
             and (case.mode == "control") == (role == "C")
@@ -199,6 +213,7 @@ def apply_request(session, case, launch, action, key, body, *, root, ready):
         require(case.state == "fresh" and not session.scalar(select(Campaign).limit(1)))
         ready("simulation")
         admission = _start(session, key, launch, root)
+        session.refresh(case)
         case.generation = launch["generation"]
         case.original_id = admission["attempt_id"]
         case.state = "control" if case.mode == "control" else "held"
@@ -226,8 +241,9 @@ def apply_request(session, case, launch, action, key, body, *, root, ready):
         # Cancellation commits the disarm and lease revocation together. Signal intent
         # uses the same case lock, so it cannot be recorded concurrently.
         service.cancel(session, row.id)
-        case.state, case.expires_at = "cancelled", None
         payload.update(attempt_id=a.id)
+        session.refresh(case)
+        case.state, case.expires_at = "cancelled", None
     elif action == "export":
         require(case.state == "replacement" and not case.export_id and case.replacement_id)
         check_grant(session, case, "authorize")

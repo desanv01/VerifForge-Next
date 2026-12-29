@@ -6,6 +6,7 @@ from hashlib import sha256
 from http.cookiejar import CookieJar
 import json
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -32,6 +33,32 @@ def launch(folder, head):
     print(owner)
 
 
+def metrics(raw, containers):
+    result = {}
+    for line in raw.splitlines():
+        key, cpu, usage = line.split("|")
+        assert key in containers and key not in result and cpu.endswith("%")
+        size = re.fullmatch(r"([0-9.]+)\s*([KMGT]?i?B)", usage.split("/")[0].strip())
+        assert size, "Unknown Docker memory unit"
+        number, unit = size.groups()
+        memory = int(float(number) * (1024 if "i" in unit else 1000) ** "BKMGT".index(unit[0]))
+        percent = float(cpu[:-1])
+        assert memory > 0 and 0 <= percent <= 100000
+        result[key] = dict(cpu_percent=percent, memory_bytes=memory)
+    assert set(result) == set(containers)
+    return result
+
+
+def processes(raw):
+    rows = []
+    for line in raw.splitlines()[1:]:
+        pid, ppid, name = line.split(None, 2)
+        assert int(pid) > 0 and int(ppid) >= 0 and name.strip()
+        rows.append(dict(pid=int(pid), ppid=int(ppid), name=name[:48]))
+    assert 0 < len(rows) <= 128
+    return rows
+
+
 def observe(folder, database, broker, simulator, worker, api):
     def docker(*args):
         return subprocess.check_output(["docker", *args], timeout=8, text=True).strip()
@@ -41,22 +68,37 @@ def observe(folder, database, broker, simulator, worker, api):
 
     control = Path(folder)
     session = json.loads((control / "session.json").read_bytes())
+    containers = dict(db=database, broker=broker, simulator=simulator, worker=worker, api=api)
+    assert all(re.fullmatch("[0-9a-f]{64}", key) for key in containers.values())
+    assert len({key[:12] for key in containers.values()}) == len(containers)
+    checked_at = time.time()
+    stats = metrics(docker("stats", "--no-stream", "--no-trunc", "--format",
+                           "{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}", *containers.values()), containers.values())
     roles = {}
-    for role, key in zip(("db", "broker", "simulator", "worker", "api"), (database, broker, simulator, worker, api)):
+    for role, key in containers.items():
         result = docker("inspect", "--format", "{{.Id}} {{.State.Status}} {{.HostConfig.NetworkMode}}", key)
         assert result == f"{key} running none"
-        roles[role] = dict(id=key[:12], status="running")
+        tree = processes(docker("top", key, "-eo", "pid,ppid,comm"))
+        roles[role] = dict(id=key[:12], status="running", processes=tree, **stats[key])
     versions = dict(postgres=docker("exec", database, "postgres", "--version"),
                     broker=docker("exec", broker, "valkey-server", "--version"),
                     simulator=docker("exec", simulator, "verilator", "--version"),
                     rq=docker("exec", worker, "python", "-c", "import rq; print(rq.__version__)"))
     assert "16." in versions["postgres"] and "8.1.4" in versions["broker"]
     assert versions["simulator"].startswith("Verilator 5.042 ") and versions["rq"].startswith("2.")
-    assert query("LLEN", "rq:queue:vf-live-fifo") == query("ZCARD", "rq:wip:vf-live-fifo") == "0"
+    counts = dict(queued=int(query("LLEN", "rq:queue:vf-live-fifo")),
+                  started=int(query("ZCARD", "rq:wip:vf-live-fifo")),
+                  failed=int(query("ZCARD", "rq:failed:vf-live-fifo")),
+                  finished=int(query("ZCARD", "rq:finished:vf-live-fifo")),
+                  workers=int(query("SCARD", "rq:workers")))
+    assert counts == dict(queued=0, started=0, failed=0, finished=0, workers=1)
     assert query("SMEMBERS", "rq:workers") == "rq:worker:vf-recovery-" + session["generation"]
+    disk, memory = shutil.disk_usage(folder).free, available()
+    assert disk >= 8 * 1024**3 and memory >= 1024**3, "Insufficient Linux control capacity"
+    assert 0 <= time.time() - checked_at < 30
     observation = dict(workspace_id=session["workspace_id"], generation=session["generation"], ready=True,
-                       checked_at=time.time(), roles=roles, broker={"queued": 0, "started": 0}, versions=versions,
-                       disk_free_bytes=shutil.disk_usage(folder).free, memory_available_bytes=available(), reason=None)
+                       checked_at=checked_at, roles=roles, broker=counts, versions=versions,
+                       disk_free_bytes=disk, memory_available_bytes=memory, reason=None)
     (control / "observer.json").write_text(json.dumps(observation))
 
 
@@ -88,6 +130,11 @@ def client(action, digest=None):
             response = exc
         with response:
             raw = response.read()
+            if response.status == 503:
+                # Distinguish a readiness refusal from a masked application exception.
+                # Never echo response bodies, credentials or driver messages to CI.
+                refused = json.loads(raw).get("detail") == "Check the execution roles, capacity and current launcher observation."
+                assert refused, "Unexpected execution workspace error"
             assert response.status == status, (path, response.status, status)
             if status != 200:
                 return None
@@ -172,6 +219,7 @@ def client(action, digest=None):
         for trace, pins, sample in zip(report["trace"], observed, csv_rows, strict=True):
             assert trace["cycle"] == pins["cycle"] == int(sample["cycle"])
             assert all(trace["observed_" + k] == pins[k] for k in ("data", "empty", "full"))
+            assert all(sample["observed_" + k] == str(trace["observed_" + k]) for k in ("data", "empty", "full"))
         assert report["trace"][14]["expected_empty"] is True and observed[14]["empty"] is False
         assert report["failure_signature"]["failure_class"] == "fifo.empty"
         assert report["failure_signature"]["first_cycle"] == 14

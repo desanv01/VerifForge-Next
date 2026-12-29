@@ -229,7 +229,7 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None, recovery=No
     token = LeaseCancellation(sessions, attempt_id, lease, control=lambda: "RUNNING" if live() else "STOPPED")
 
     def heartbeat():
-        while not done.wait(10):
+        while not done.wait(3 if recovery is not None else 10):
             try:
                 with sessions.begin() as session:
                     if recovery is not None:

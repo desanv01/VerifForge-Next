@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import select
 
@@ -71,14 +71,17 @@ def reserve(session, launch, worker):
     _, fingerprint = _queued(session, case, role, kind)
     ident = case.export_id if kind == "export" else _attempt_id(case, role)
     _require(fifo_execution.active(launch) and fifo_runtime.valid_job(kind, ident))
+    # The host can display A's one exact future job ID while the queue is
+    # still empty. The database reservation still precedes the only send.
+    job_id = uuid5(UUID(ident), "vf-recovery-A-v1") if role == "A" else uuid4()
     receipt = dict(case_id=case.id, version=case.version + 1, role=role, worker=worker,
-                   job_id=str(uuid4()), kind=kind, ident=ident, lease_sha256=fingerprint, acknowledged=False)
+                   job_id=str(job_id), kind=kind, ident=ident, lease_sha256=fingerprint, acknowledged=False)
     _record(session, case, "reserve", receipt)
     return receipt
 
 
-def _bound(session, case, launch, receipt):
-    role = recovery_store.require_authority(session, case, launch)
+def _bound(session, case, launch, receipt, *, checkpoint_heartbeat=False):
+    role = recovery_store.require_authority(session, case, launch, checkpoint_heartbeat=checkpoint_heartbeat)
     kind = receipt["kind"]
     _require(fifo_execution.active(launch) and case.id == receipt["case_id"] and role == receipt["role"]
              and (case.export_id if kind == "export" else _attempt_id(case, role)) == receipt["ident"]
@@ -136,11 +139,12 @@ class Execution:
     def guard(self, session, phase):
         receipt = self.receipt
         case = recovery_store.lock_case(session, self.launch)
-        _bound(session, case, self.launch, receipt)
+        beating = phase == "heartbeat" and receipt["role"] == "A"
+        _bound(session, case, self.launch, receipt, checkpoint_heartbeat=beating)
         version = receipt["version"] + 1
-        if phase == "heartbeat" and receipt["role"] == "A":
-            # A single committed checkpoint may now follow the acknowledgment.
-            _require(case.version in (version, version + 1))
+        if beating:
+            _require(case.version == version + 2 if case.state == "signaling"
+                     else case.version in (version, version + 1))
         else:
             _require(case.version == version)
         key = receipt["ident"]
@@ -190,7 +194,7 @@ class Execution:
             recovery_store.record(session, case, "checkpoint", "worker", proof)
 
         # No open transaction. Only the existing heartbeat thread can write,
-        # and only while the case is still armed. A has no publication path.
+        # and only until the deadline or withdrawal. A has no publication path.
         while live() and (remaining := min(end - time.monotonic(), proof["deadline"] - time.time())) > 0:
             time.sleep(min(.2, remaining))
         raise TimeoutError("Recovery checkpoint elapsed or authority withdrawn")

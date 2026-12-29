@@ -58,23 +58,75 @@ def processes(ident):
 
 def broker(ws, job=None):
     ident = identity(ws, "broker")["Id"]
-    def query(*argv):
-        return cli("exec", "--user", "1000:1000", ident, "valkey-cli", "-s", "/broker/valkey",
-                   "--raw", *argv, limit=8)
-    # RQ 2 stores a started execution member as job-id:execution-id.
-    script = ("return {redis.call('LLEN',KEYS[1]),redis.call('ZCARD',KEYS[2]),"
-              "redis.call('ZCARD',KEYS[3]),redis.call('ZCARD',KEYS[4]),"
-              "redis.call('SCARD',KEYS[5]),redis.call('ZRANGE',KEYS[2],0,1)}")
-    rows = query("EVAL_RO", script, "5", "rq:queue:" + QUEUE, "rq:wip:" + QUEUE,
-                 "rq:failed:" + QUEUE, "rq:finished:" + QUEUE, "rq:workers").splitlines()
-    require(len(rows) >= 5, "Unknown isolated queue state.")
+    name = "vf-recovery-" + ws.state["generation"]
+    # Only metadata, in a single read. Never inspect the serialized RQ body.
+    script = """
+        local out={redis.call('LLEN',KEYS[1]),redis.call('ZCARD',KEYS[2]),
+           redis.call('ZCARD',KEYS[3]),redis.call('ZCARD',KEYS[4]),
+           redis.call('SCARD',KEYS[5]),redis.call('SISMEMBER',KEYS[5],KEYS[6])}
+        if #KEYS == 7 then
+            local member=redis.call('ZRANGE',KEYS[2],0,0)[1] or ''
+            table.insert(out,member)
+            table.insert(out,redis.call('HMGET',KEYS[7],'status','origin','worker_name'))
+            table.insert(out,redis.call('HGET','rq:execution:'..member,'worker_name') or '')
+        end
+        return out"""
+    keys = ["rq:queue:" + QUEUE, "rq:wip:" + QUEUE, "rq:failed:" + QUEUE,
+            "rq:finished:" + QUEUE, "rq:workers", "rq:worker:" + name]
+    if job:
+        keys.append("rq:job:" + job)
+    rows = cli("exec", "--user", "1000:1000", ident, "valkey-cli", "-s", "/broker/valkey",
+               "--raw", "EVAL_RO", script, str(len(keys)), *keys, limit=8).splitlines()
+    require(len(rows) == (11 if job else 6) and rows[4:6] == ["1", "1"], "Unknown isolated queue owner.")
     result = dict(zip(("queued", "started", "failed", "finished", "workers"), map(int, rows[:5])))
     if job:
-        require(len(rows) == 6 and result["started"] == result["workers"] == 1
-                and result["queued"] == result["failed"] == 0 and rows[5].split(":")[0] == job,
-                "Queue ownership or active execution differs.")
-        result["job_id"] = job
+        require(result == dict(queued=0, started=1, failed=0, finished=0, workers=1)
+                and re.fullmatch(re.escape(job) + ":[0-9a-f]{32}", rows[6])
+                and rows[7:] == ["started", QUEUE, name, name], "Active execution differs.")
+        result.update(job_id=job, execution=rows[6], worker=name, status=rows[7], origin=QUEUE)
     return result
+
+
+def _intersects(source, root):
+    # Engine paths may be native Windows binds or Docker Desktop VM aliases.
+    path = source.replace(chr(92), "/").casefold().rstrip("/")
+    for prefix in ("/run/desktop/mnt/host/", "/host_mnt/"):
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            path = rest[:1] + ":" + rest[1:]
+    expected = root.as_posix().casefold().rstrip("/")
+    return (path + "/").startswith(expected + "/") or (expected + "/").startswith(path + "/")
+
+
+def isolation(ws):
+    """Compare registered volumes and all current attachment IDs without reading container environments."""
+    require(engine() == ws.release["engine"], "Study engine changed.")
+    cluster = ws.sql("SELECT (pg_control_system()).system_identifier,oid,pg_postmaster_start_time() "
+                     "FROM pg_database WHERE datname='veriforge'")
+    require(cluster.split("|") == [ws.state[k] for k in ("cluster", "oid", "server_start")],
+            "Database identity changed.")
+    services = ws.state["services"]
+    channels = {"data": {"db"}, "socket": {"db", "worker", "api"},
+                "broker": {"worker", "broker"}, "rpc": {"worker", "simulator"}}
+    channels = {key: roles.intersection(services) for key, roles in channels.items() if roles.intersection(services)}
+    require(set(ws.state["volumes"]) == set(channels), "Unexpected volume registry.")
+    expected = {ws.vol(k): {services[r]["id"] for r in roles} for k, roles in channels.items()}
+    consumers = {k: set() for k in expected}
+    allowed = {data["id"] for data in services.values()}
+    ids = cli("ps", "-aq", "--no-trunc", limit=8).splitlines()
+    require(allowed <= set(ids) and all(re.fullmatch("[a-f0-9]{64}", key) for key in ids),
+            "Missing role or ambiguous container.")
+    for line in cli("inspect", "--type", "container", "--format", "{{.Id}}|{{json .Mounts}}",
+                    *ids, limit=15).splitlines():
+        key, mounts = line.split("|", 1)
+        for row in json.loads(mounts) or []:
+            if row.get("Name") in consumers:
+                consumers[row["Name"]].add(key)
+            if key not in allowed and row.get("Type") == "bind":
+                require(not any(_intersects(row["Source"], root) for root in (ws.root, ws.record.parent / ws.owner)),
+                        "Unrelated access to recovery storage.")
+    require(consumers == expected, "Study volume attachment changed.")
+    return {k: sorted(v) for k, v in consumers.items()}
 
 
 def _size(raw):
@@ -87,11 +139,14 @@ def _size(raw):
 
 def metrics(ids):
     data = cli("stats", "--no-stream", "--no-trunc", "--format",
-               "{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}", *ids, limit=15)
+               "{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}|{{.PIDs}}", *ids, limit=15)
     stats = {}
     for line in data.splitlines():
-        key, cpu, mem = line.split("|")
-        stats[key] = dict(cpu_percent=float(cpu.strip("%")), memory_bytes=_size(mem.split("/")[0]))
+        short, cpu, mem, count = line.split("|")
+        matches = [i for i in ids if len(short) >= 12 and i.startswith(short)]
+        require(len(matches) == 1 and matches[0] not in stats, "Unmatched cgroup sample.")
+        stats[matches[0]] = dict(cpu_percent=float(cpu.strip("%")), memory_bytes=_size(mem.split("/")[0]),
+                                 pids=int(count))
     return stats
 
 
@@ -110,11 +165,15 @@ def sample(ws):
         for role, (key, data) in zip(active, pool.map(observe, active)):
             roles[role] = {**data, **counters.result()[key]}
     available = capacity(ws.root)
+    counters = queue.result() if queue else None
+    idle = bool(counters and not any(counters[k] for k in ("queued", "started", "failed")))
+    if len(active) == len(ROLES) and idle:
+        isolation(ws)
     return dict(workspace_id=ws.owner, generation=ws.state["generation"], checked_at=time.time(),
                 disk_free_bytes=available["disk_free_bytes"], roles=roles,
                 memory_available_bytes=available["available_mib"] * 1048576, versions=ws.release["versions"],
-                ready=len(active) == len(ROLES) and not available["reason"], reason=available["reason"],
-                broker=queue.result() if queue else None)
+                ready=len(active) == len(ROLES) and idle and not available["reason"], reason=available["reason"],
+                broker=counters)
 
 
 def directory(ws):
@@ -178,7 +237,8 @@ def watch(root, token):
                     if not peak.exists() or read(peak)["bytes"] < used:
                         save(peak, {"bytes": used})
             except (Hold, ValueError, KeyError, TypeError, OSError):
-                pass  # A missing or stale sample cannot grant admission.
+                # A failed refresh revokes prior admission, even inside the freshness interval.
+                (ws.control / "observer.json").unlink(missing_ok=True)
             failed.wait(3)
     finally:
         if started and started[0].poll() is None:

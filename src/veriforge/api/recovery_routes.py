@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from hashlib import sha256
+import re
 import time
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -34,9 +35,38 @@ def _observer(launch):
         return None
 
 
+def _admissible(obs, capability):
+    def positive(n):
+        return type(n) is int and n > 0
+
+    def process(row):
+        return (isinstance(row, dict) and positive(row.get("pid")) and type(row.get("ppid")) is int
+                and row["ppid"] >= 0 and isinstance(row.get("name"), str) and bool(row["name"].strip()))
+
+    roles = obs["roles"]
+    broker = obs["broker"]
+    if (not obs["ready"] or obs["reason"] or not 0 <= time.time() - obs["checked_at"] <= 30
+            or not positive(obs["disk_free_bytes"]) or obs["disk_free_bytes"] < 8 * 1024**3
+            or not positive(obs["memory_available_bytes"]) or obs["memory_available_bytes"] < 1024**3
+            or not isinstance(obs["versions"], dict) or not obs["versions"]
+            or set(roles) != {"db", "worker", "simulator", "api", "broker"} or not isinstance(broker, dict)):
+        return False
+    ids = set()
+    for role in roles.values():
+        if (not isinstance(role, dict) or role.get("status") != "running"
+                or not isinstance(role.get("id"), str) or not re.fullmatch("[0-9a-f]{12}", role["id"])
+                or type(role.get("cpu_percent")) not in (float, int) or not 0 <= role["cpu_percent"] <= 100000
+                or not positive(role.get("memory_bytes")) or not isinstance(role.get("processes"), list)
+                or not role["processes"] or not all(map(process, role["processes"]))):
+            return False
+        ids.add(role["id"])
+    idle = dict(queued=0, started=0, failed=0, workers=1, finished=int(capability == "export"))
+    return len(ids) == len(roles) and all(type(broker.get(k)) is int and broker[k] == n for k, n in idle.items())
+
+
 def _ready(access, capability):
     obs = _observer(access.launch)
-    if (not obs or not obs["ready"] or not 0 <= time.time() - obs["checked_at"] <= 30
+    if (not obs or not _admissible(obs, capability)
             or access.capabilities()[0][capability] != "ready"):
         raise HTTPException(503, "Check the execution roles, capacity and current launcher observation.")
 
