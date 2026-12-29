@@ -47,15 +47,21 @@ export function Code({label, action, submit, disabled}: {
 
 export function Source({state:s}: {state: State}) {
   const a = s.availability
+  const archive = s.provenance === 'historical'
   return <aside className="pv-rail" aria-label="Source and destination">
-    <h2><Icon name="folder"/> Disposable rehearsal</h2>
-    <p className="vf-muted">Synthetic data · Starting revision {s.revision}</p>
+    {archive ? <>
+      <h2><Icon name="lock"/> Archive limits</h2>
+      <p className="vf-muted">Saved results only. No editing, replay or repair. A matching archive preserves the recorded verdicts, including any design mismatches.</p>
+    </> : <>
+      <h2><Icon name="folder"/> Disposable rehearsal</h2>
+      <p className="vf-muted">Synthetic data · Starting revision {s.revision}</p>
+    </>}
     <dl>
       <dt>Source</dt><dd><code>{a.source || 'Unavailable'}</code></dd>
       <dt>Private destination</dt><dd><code>{a.destination || 'Unavailable'}</code></dd>
       <dt>Input pin</dt><dd>{a.pin ? <Copy value={a.pin} label="input pin"/> : 'Unverified'}</dd>
     </dl>
-    <details>
+    {!archive && <details>
       <summary>Other sources</summary>
       <h3>Historical handoff unavailable</h3>
       <p>Original location unknown. A trusted receipt, manifest, physical payloads and independent reference records are missing.</p>
@@ -65,7 +71,7 @@ export function Source({state:s}: {state: State}) {
       <p>Use the Windows launcher for the separate logical restore control. It cannot establish original custody.</p>
       <h3>Another rehearsal</h3>
       <p>Choose revision 13, 14 or 15 and a fresh destination in the controller. Pair the new run separately.</p>
-    </details>
+    </details>}
     <details>
       <summary>Run identity</summary>
       <dl>

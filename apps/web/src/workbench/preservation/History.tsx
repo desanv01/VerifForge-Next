@@ -7,9 +7,11 @@ import type { Controls } from './useController'
 
 export function Quarantine({state}: {state: State}) {
   const entries = state.evidence.quarantine
+  const archive = state.provenance === 'historical'
   return <section className="pv-stack">
     <h2>Quarantine</h2>
-    <p>Retained records stay isolated. A stored completion cannot authorize execution or change a verdict.</p>
+    {archive ? <p>{entries?.length} unlinked files · Metadata only. These files are excluded from campaign downloads and the evidence ZIP.</p>
+      : <p>Retained records stay isolated. A stored completion cannot authorize execution or change a verdict.</p>}
     {entries?.length ? entries.map(q => <div className="pv-detail" key={q.id}>
       <h3>Quarantined</h3>
       <Copy value={q.id} label="quarantined record ID"/>
@@ -18,7 +20,7 @@ export function Quarantine({state}: {state: State}) {
   </section>
 }
 
-function File({file, controls:c, version, related}: {
+export function File({file, controls:c, version, related}: {
   file: Download; controls: Controls; version?: string; related?: Investigation[]
 }) {
   const files = c.session!.state.evidence.downloads ?? []
@@ -41,7 +43,9 @@ export function Downloads({state, controls}: {state: State; controls: Controls})
   const files = state.evidence.downloads?.filter(file => !claimed.has(file.id)) ?? []
   return <section className="pv-stack">
     <h2>Downloads</h2>
-    {claimed.size > 0 && <p>For version-specific files, open Investigations and select the original or linked child.</p>}
+    {state.provenance === 'historical'
+      ? <p>Download the verification report or the ZIP of verified linked evidence. For individual files, select a campaign in Investigations.</p>
+      : claimed.size > 0 && <p>For version-specific files, open Investigations and select the original or linked child.</p>}
     <p>Each selected file is checked against its registered size and SHA-256 before saving. Capture archives stay private.</p>
     {published(state) && files.length ? <ul className="pv-files">
       {files.map(file => <File key={file.id} file={file} controls={controls}/>)}

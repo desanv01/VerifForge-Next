@@ -14,10 +14,57 @@ from uuid import uuid4
 import pytest
 
 from scripts.preservation import server
-from scripts.preservation.historical import Historical
+from scripts.preservation.historical import Historical, registered
 
 
 RELEASE = "a" * 40
+
+
+def test_archive_registration_is_required_even_on_direct_launch(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    home = tmp_path / "VerifForgeNext" / "Preservation"
+    base = home / "Releases" / RELEASE
+    base.mkdir(parents=True)
+    installations = home / "Installations"
+    installations.mkdir()
+    (base / "released").write_bytes(b"checked")
+    (installations / (RELEASE + ".json")).write_text(json.dumps(
+        dict(head=RELEASE, files={"released": digest(b"checked")})))
+    marker = home / "archive-release.json"
+    marker.write_text(json.dumps(dict(head=RELEASE)))
+    data = home / "Historical"
+    archive = Archive(data / ("b"*32))
+    pointer = data / "adopted.json"
+    with pytest.raises(OSError):
+        registered(base)
+    for key in ("../other", "x"*32):
+        pointer.write_text(json.dumps(dict(id=key, sha256=archive.pin)))
+        with pytest.raises(ValueError):
+            registered(base)
+    pointer.write_text(json.dumps(dict(id="b"*32, sha256="a"*64)))
+    with pytest.raises(ValueError):
+        registered(base)
+    pointer.write_text(json.dumps(dict(id="b"*32, sha256=archive.pin)))
+    with pytest.raises(ValueError):
+        registered(tmp_path / RELEASE)
+    active = registered(base)
+    assert active.pin == archive.pin
+    assert active.public()["decision"] == "read-only"
+    raw = pointer.read_bytes()
+    pointer.unlink()
+    with pytest.raises(ValueError):
+        active.recheck()
+    pointer.write_bytes(raw)
+    active = registered(base)
+    marker.write_text("{}")
+    with pytest.raises(ValueError):
+        active.download(archive.downloads[0])
+    with pytest.raises(ValueError):
+        registered(base)
+    marker.write_text(json.dumps(dict(head=RELEASE)))
+    (base / "released").write_bytes(b"replaced")
+    with pytest.raises(ValueError):
+        registered(base)
 
 
 def digest(data):

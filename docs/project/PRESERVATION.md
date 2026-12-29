@@ -1,6 +1,29 @@
 # Preservation and populated adoption
 
-This Windows profile rehearses the procedure with newly generated data. It accepts **no external input**. A registered successor backup stays in the recorded reader's logical restore workflow. Neither route establishes custody or adoption of a historical installation.
+The Windows launcher separates approved historical records, disposable rehearsals and registered successor backups. The last of these stays in the recorded reader's logical restore workflow. A rehearsal alone never establishes historical custody or adoption.
+
+## Historical archive
+
+Run `VerifForge-Next.cmd`, choose **H**, then **A**. Open the printed local address and enter the short-lived code from that console. Choose an investigation to see its campaign, experiment, attempt, saved execution status and verdict. Follow replay links in either direction. A draft has no attempt. A cancellation has no completed result. Neither starts work when opened.
+
+Use **Comparison** to inspect the recovered table counts and checks. **Quarantine** lists fingerprints and sizes for retained files with no proven campaign membership. Their bytes remain outside the reader. **Downloads** provides the verification report and the linked evidence ZIP. Individual campaign downloads retain their original bytes. Download names have numeric prefixes to avoid collisions and a safe text suffix for formats such as HDL or logs. Treat downloaded content as evidence. Do not execute it.
+
+Unpair or type `stop` in the console. To reconnect, use the current code. A new pairing invalidates the old tab. The launcher uses one local registration and never starts Docker, a database, a queue or a model for archive access.
+
+```powershell
+py -3 -I -B scripts/veriforge.py preservation-archive-install
+py -3 -I -B scripts/veriforge.py preservation-archive
+```
+
+The first command installs only the reader release pointer. It cannot create a registration. Opening the archive requires a separately authorized, locally prepared snapshot. Missing registration, a linked directory, a mismatched digest or unexpected members block access. Stop and preserve the affected folder if verification fails.
+
+### Publication boundary
+
+The trusted local custodian verifies writer exclusion, a sealed capture and its catalog, performs the approved migration on a disposable copy, checks rollback, then restores the new logical backup in a separate cluster. Compare every historical record against the earlier independent census. Check all added experiments and attempt links, ownership, parent relationships, original artifact sizes and hashes, export membership and unassociated files. Verify the schema and permission changes separately from the row comparison. Stop on uncertain or incomplete results.
+
+Only after separate human adoption approval may the custodian produce the static review using `archive_projection.project` and independently compare the output with the checked SQL rows and artifact witness. Use local storage restricted to the Windows account and SYSTEM. Stage a new folder containing only `archive.json` and `files/<download id>`. Reopen with `Historical` and a separately retained SHA-256 before moving the verified folder into `%LOCALAPPDATA%\VerifForgeNext\Preservation\Historical\<id>`. Publish `adopted.json` last by exclusive rename. It contains the lowercase 32-hex workspace `id` and the manifest `sha256`. A pre-existing registration or ambiguous interruption requires reconciliation. Never overwrite it. There is no general-purpose archive import or browser registration endpoint.
+
+The registration and locally installed release are trusted anchors under the operator's control. An administrator able to replace both anchors and data is outside this boundary. Retain custody records and backups outside the served folder. To withdraw access, stop the controller and have the custodian take the registration offline. Keep the review, previous release and both backups intact. Reinstallation does not perform a downgrade or modify source storage.
 
 ## Operator path
 
@@ -33,7 +56,7 @@ Choose 14 or 15 in place of 13 for a different starting state. History opens the
 
 Compare the run ID, preview SHA-256, source and destination against the console before each approval. A committed migration and a failed readback can coexist. Check the submission and return receipts before interpreting any later failure. A missing or different retained member blocks publication. The ordinary history route exposes two linked synthetic versions, seven scoped files including an original synthetic export, and two report files. The physical archive and database dumps remain private.
 
-Only two additional exact revision 15 catalog fingerprints are admitted. On upgraded B, revoking the transaction-scoped writer leaves the same owner-only privileges explicit on 27 tables. On logical C, PostgreSQL prints thirteen literal array casts on individual values. These dedicated checks run before comparison with the canonical schema. A source or verification copy cannot use either alternate pin. The historical profiles have no authorized admission route here.
+Only two additional exact revision 15 catalog fingerprints are admitted. On upgraded B, revoking the transaction-scoped writer leaves the same owner-only privileges explicit on 27 tables. On logical C, PostgreSQL prints thirteen literal array casts on individual values. These dedicated checks run before comparison with the canonical schema. A source or verification copy cannot use either alternate pin. The rehearsal engine accepts only its own disposable fixtures.
 
 ## Group 11A offline compatibility
 

@@ -25,11 +25,14 @@ export type Check = {name: string; expected: string; observed: string; match: bo
 export type Investigation = {
   id: string; project: string; version: string; parent: string; sha256: string; artifacts: string[]
 }
-export type State = {
+export type Campaign = Investigation & {
+  adapter: string; experiment: string; attempt: string; events: number; findings: number
+  execution: 'completed' | 'cancelled' | 'draft'
+  verdict: 'design_mismatch' | 'pass_within_scope' | 'none'
+}
+type CommonState = {
   runId: string; revision: '13' | '14' | '15'; generation: number
   nextStage: Stage | null; operations: Operation[]
-  integrity: 'match' | 'mismatch' | 'unknown'; provenance: 'synthetic'
-  adoption: 'inconclusive' | 'rejected'; decision: 'defer'
   release: string; availability: {ready: boolean; reason: string; source: string; destination: string; pin: string}
   evidence: {
     summary?: Record<string, string>
@@ -40,6 +43,14 @@ export type State = {
     checks?: Check[]
   }
 }
+export type Archive = CommonState & {
+  integrity: 'match'; provenance: 'historical'; adoption: 'accepted'; decision: 'read-only'
+  evidence: { investigations: Campaign[]; downloads: Download[] }
+}
+export type State = Archive | (CommonState & {
+  integrity: 'match' | 'mismatch' | 'unknown'; provenance: 'synthetic'
+  adoption: 'inconclusive' | 'rejected'; decision: 'defer'
+})
 export type Session = {token: string; csrf: string; writer: boolean; expiresAt: string; state: State}
 
 export class Refusal extends Error {
@@ -59,15 +70,39 @@ export function route(s: State): Stage[] {
 }
 
 export const active = (op?: Operation) => op?.execution === 'running' || op?.execution === 'cancelling'
-export const published = (s: State) => s.operations.some(op => op.stage === 'publish' && op.execution === 'completed')
+export const published = (s: State) => s.provenance === 'historical' ||
+  s.operations.some(op => op.stage === 'publish' && op.execution === 'completed')
+
+function validateArchive(s: Archive) {
+  requireValid(s.revision === '15' && s.generation === 1 && s.nextStage === null && s.operations.length === 0 &&
+    s.integrity === 'match' && s.adoption === 'accepted' && s.decision === 'read-only')
+  const {investigations, downloads, quarantine, checks} = s.evidence
+  requireValid(Array.isArray(investigations) && investigations.length && Array.isArray(downloads) && Array.isArray(quarantine))
+  requireValid(checks?.length && checks.every(check => check.match && check.expected === check.observed))
+  const projects = new Map(investigations.map(r => [r.id, r.project]))
+  const unclaimed = new Map(downloads.map(f => [f.id, f.name]))
+  const ids = new Set(downloads.map(f => f.id.toLowerCase()))
+  requireValid(quarantine.every(q => !ids.has(q.id.toLowerCase())))
+  for (const r of investigations) {
+    requireValid(r.id === r.version && (!r.parent || (r.parent !== r.id && projects.get(r.parent) === r.project)) &&
+      present(r.adapter) && present(r.experiment) && count(r.events) && count(r.findings) &&
+      (r.execution === 'completed' ? r.artifacts.length && ['design_mismatch','pass_within_scope'].includes(r.verdict)
+        : ['cancelled','draft'].includes(r.execution) && !r.artifacts.length && r.verdict === 'none') &&
+      (r.execution === 'draft' ? r.attempt === '' : present(r.attempt)))
+    for (const id of r.artifacts) requireValid(unclaimed.delete(id))
+  }
+  const reports = [...unclaimed.values()]
+  requireValid(reports.length === 2 && reports.includes('verification.json') && reports.includes('evidence.zip'))
+}
 
 function validate(s: State, previous?: State) {
   requireValid(present(s.runId) && present(s.release) && count(s.generation) && ['13','14','15'].includes(s.revision) &&
-    s.provenance === 'synthetic' && ['match','mismatch','unknown'].includes(s.integrity) &&
+    Array.isArray(s.operations))
+  if (s.provenance !== 'historical') requireValid(s.provenance === 'synthetic' && ['match','mismatch','unknown'].includes(s.integrity) &&
     ['inconclusive','rejected'].includes(s.adoption) && s.decision === 'defer')
   const a = s.availability
   requireValid(typeof a.ready === 'boolean' && [a.source,a.destination,a.pin,a.reason].every(text))
-  if (previous) requireValid(s.runId === previous.runId && s.revision === previous.revision &&
+  if (previous) requireValid(s.provenance === previous.provenance && s.runId === previous.runId && s.revision === previous.revision &&
     s.release === previous.release && s.generation >= previous.generation)
   const ordered = route(s)
   requireValid(s.nextStage === null || (s.nextStage === ordered[s.operations.length] &&
@@ -88,13 +123,14 @@ function validate(s: State, previous?: State) {
     (e.tables ?? []).every(t => present(t.name) && count(t.rows) && digest(t.sha256)) &&
     (e.checks ?? []).every(c => present(c.name) && text(c.expected) && text(c.observed) && typeof c.match === 'boolean') &&
     (e.quarantine ?? []).every(q => present(q.id) && text(q.reason)) &&
-    files.every(f => slug(f.id) && /^[\w-][\w.-]{0,185}\.(json|txt|zip)$/.test(f.name) &&
+    files.every(f => slug(f.id) && text(f.name) && /^[\w-][\w.-]{0,185}\.(json|txt|zip)$/.test(f.name) &&
       count(f.size) && f.size <= 17 * 1024 * 1024 && digest(f.sha256)) &&
     records.every(r => [r.id,r.project].every(present) && slug(r.version) && (r.parent === '' || slug(r.parent)) &&
       digest(r.sha256) && r.artifacts.every(slug) && new Set(r.artifacts).size === r.artifacts.length) &&
     new Set(files.map(f => f.id.toLowerCase())).size === files.length &&
     new Set(records.map(r => r.version)).size === records.length &&
     (published(s) || (!files.length && !records.length)))
+  if (s.provenance === 'historical') validateArchive(s)
   return s
 }
 
@@ -132,6 +168,7 @@ export async function pair(tab: string, signal: AbortSignal, code: string) {
   requireValid(present(session.token) && present(session.csrf) && typeof session.writer === 'boolean' &&
     time(session.expiresAt) && Date.parse(session.expiresAt) > Date.now())
   validate(session.state)
+  requireValid(!session.writer || session.state.provenance === 'synthetic')
   return session
 }
 
@@ -142,7 +179,7 @@ export class Controller {
   }
   async preview() {
     const s = this.session.state
-    requireValid(this.session.writer && s.availability.ready && s.nextStage && !active(s.operations.at(-1)))
+    requireValid(s.provenance === 'synthetic' && this.session.writer && s.availability.ready && s.nextStage && !active(s.operations.at(-1)))
     const p = await read<Preview>(await this.fetch('preview', {stage:s.nextStage, generation:s.generation}))
     requireValid(p.stage === s.nextStage && p.generation === s.generation && p.runId === s.runId &&
       p.revision === s.revision && p.pin === s.availability.pin && p.source === s.availability.source &&
@@ -154,7 +191,7 @@ export class Controller {
     return p
   }
   async state(path: 'approve' | 'cancel' | 'state' = 'state', body?: object) {
-    requireValid(!body || this.session.writer)
+    requireValid(path === 'state' ? !body : this.session.writer && this.session.state.provenance === 'synthetic' && body)
     const next = validate(await read<State>(await this.fetch(path, body)), this.session.state)
     return {...this.session, state:next}
   }

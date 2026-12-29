@@ -109,6 +109,7 @@ class Controller:
     def pair(self, body, tab):
         guard(body.keys() == {"code"})
         guard(same(body["code"], self.pair_code), 401, "Use the current private pairing code.")
+        self.log.recheck()
         self.revoke()
         self.rotate_code()
         session = dict(token=secrets.token_urlsafe(32), csrf=secrets.token_urlsafe(32),
@@ -287,6 +288,8 @@ class Controller:
             return item, self.log.download(item)
         except (ValueError, OSError):
             self.revoke()
+            if self.log.fault:
+                raise Refusal(503, "Saved history changed. Inspect the registered copy.") from None
             raise Refusal(409, "Download verification failed. Inspect the registered copy.") from None
 
     def close(self):
@@ -388,11 +391,14 @@ class Handler(BaseHTTPRequestHandler):
         guard(guid(tab), 401, "Pair this tab with the controller.")
         with c.lock:
             guard(not c.stopping and not c.log.fault, 503, "Controller unavailable.")
-            c.log.recheck()
             c.tick()
             if body is not None and path == "/pair":
                 return 200, encoded(c.pair(body, tab))
             c.authenticate(tab, self.one("Authorization"), self.one("X-CSRF"))
+            # Historical downloads verify the entire inventory atomically with
+            # the selected bytes. Authenticate before doing any archive work.
+            if body is not None or path == "/state" or not getattr(c.log, "verifies_inventory_on_download", False):
+                c.log.recheck()
             if body is not None:
                 return 200, encoded(c.post(path, body))
             if path == "/state":
@@ -453,6 +459,30 @@ def serve(root: Path, dist: Path, run_id: str, revision: str, release: str, writ
 
     journal = Journal(root, run_id, revision, release, writer)
     controller = Controller(journal, writer, operate, availability, announce, authority)
+    _listen(controller, dist, port, announce)
+
+
+def serve_archive(journal, dist: Path):
+    """A read-only session has no broker, engine, worker or approval channel."""
+    state = journal.public()
+    run_id, release, pin = state["runId"], state["release"], journal.pin
+
+    def announce(message):
+        print(message, flush=True)
+
+    def inventory():
+        return dict(ready=False, reason="Read-only historical archive.",
+                    source="Verified revision 15 recovery", destination="Private local archive", pin=pin)
+
+    announce(f"Run {run_id}")
+    announce(f"Historical archive | Read-only | Release {release}")
+    announce("Use the private code in this window. Enter stop to end the session.")
+    controller = Controller(journal, False, None, inventory, announce, None)
+    _listen(controller, dist, 0, announce)
+    journal.recheck()
+
+
+def _listen(controller, dist, port, announce):
     with Server(controller, dist, port) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()

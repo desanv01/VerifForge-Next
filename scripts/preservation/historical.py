@@ -152,6 +152,7 @@ class Historical:
     active = False
     published = True
     next_stage = None
+    verifies_inventory_on_download = True
 
     def __init__(self, root: Path, pin: str, release: str):
         _require(isinstance(pin, str) and DIGEST.fullmatch(pin))
@@ -160,12 +161,15 @@ class Historical:
         _require(".." not in self._root.parts)
         self._pin = pin
         self._release = release
+        self._anchors = ()
         self.fault = False
         self._state, _ = self._verify()
 
     def _verify(self, requested=None):
         _require(not self.fault)
         try:
+            for path, saved in self._anchors:
+                _require(read_file(path, 4096) == saved)
             root = self._root
             for ancestor in reversed(root.parents):
                 _directory(ancestor)
@@ -194,6 +198,10 @@ class Historical:
             self.fault = True
             raise ValueError("Historical archive verification failed") from None
 
+    @property
+    def pin(self):
+        return self._pin
+
     def recheck(self):
         self._verify()
 
@@ -213,3 +221,43 @@ class Historical:
             **self.state, "release": self._release, "nextStage": None, "integrity": "match",
             "adoption": "accepted", "decision": "read-only", "provenance": "historical",
         }
+
+
+def registered(base: Path):
+    """Resolve the operator's fixed registration independently in the reader."""
+    home = Path(os.environ["LOCALAPPDATA"])
+    _require(home.is_absolute() and ".." not in home.parts)
+    store = home / "VerifForgeNext" / "Preservation"
+    archive = store / "Historical"
+    for folder in (archive, store / "Releases", store / "Installations"):
+        for parent in reversed(folder.parents):
+            _directory(parent)
+        _directory(folder)
+    marker = store / "archive-release.json"
+    launch = read_file(marker, 4096)
+    release = json.loads(launch, object_pairs_hook=unique)
+    _require(release == {"head": base.name} and re.fullmatch("[a-f0-9]{40}", base.name))
+    _require(base == store / "Releases" / base.name)
+    _directory(base)
+    package = json.loads(read_file(store / "Installations" / (base.name + ".json"), MAX_JOURNAL),
+                         object_pairs_hook=unique)
+    _require(package["head"] == base.name)
+    # Check the installed package again, even for a direct invocation.
+    def verify_folder(folder):
+        _directory(folder)
+        for item in folder.iterdir():
+            if stat.S_ISDIR(item.lstat().st_mode):
+                yield from verify_folder(item)
+            else:
+                yield item.relative_to(base).as_posix(), hashlib.sha256(read_file(item, MAX_DOWNLOAD)).hexdigest()
+    _require(dict(verify_folder(base)) == package["files"])
+    pointer = archive / "adopted.json"
+    raw = read_file(pointer, 4096)
+    record = json.loads(raw, object_pairs_hook=unique)
+    _require(isinstance(record, dict) and record.keys() == {"id", "sha256"}
+             and re.fullmatch("[a-f0-9]{32}", record["id"]))
+    history = Historical(archive / record["id"], record["sha256"], base.name)
+    _require(history.state["runId"] == record["id"])
+    history._anchors = ((pointer, raw), (marker, launch))
+    history.recheck()
+    return history

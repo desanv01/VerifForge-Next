@@ -75,6 +75,11 @@
 .pv .pv-summary { display: grid; gap: 10px 22px; grid-template-columns: repeat(auto-fit,minmax(min(250px,100%),1fr)); }
 .pv-summary > div { padding-top: 10px; border-top: 1px solid var(--line); }
 .pv-inspect { display: grid; gap: 18px; grid-template-columns: minmax(0,1fr) clamp(275px,25vw,360px); align-items: start; }
+.pv-campaigns { grid-template-columns: minmax(275px, .8fr) minmax(0, 1.35fr); }
+.pv-campaigns .pv-detail { border-color: var(--accent); }
+.pv-campaigns .pv-detail dl { display: grid; grid-template-columns: minmax(90px, 24%) 1fr; column-gap: 10px; }
+.pv-campaigns .pv-detail dd { margin-top: 0; }
+.pv-campaigns .pv-detail button { font-family: var(--mono); }
 .pv-detail { padding: 16px; background: var(--canvas); border-left: 2px solid var(--line); }
 .pv-detail dl { margin-top: 12px; }
 .pv-grid { overflow: auto; max-height: 58vh; }
@@ -120,4 +125,6 @@
   .pv-input button { width: 100%; }
   .pv .pv-copy { flex-wrap: wrap; }
   .pv-copy code { flex: 1 1 112px; }
+  .pv-campaigns .pv-detail dl { grid-template-columns: 1fr; }
+  .pv-campaigns .pv-detail dd { margin-top: 3px; }
 }
