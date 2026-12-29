@@ -124,10 +124,22 @@ def test_no_causal_credit_for_conflicting_events(study, status, oom, stamp, sign
 
 
 def test_withdraw_preserves_unknown_case_and_never_retries(study, monkeypatch):
+    diagnostics = Mock()
+    monkeypatch.setattr(control, "_uncertain", diagnostics)
     monkeypatch.setattr(observer, "end", lambda ws: None)
     (study.root / "Receipts/signal-intent.json").touch()
     monkeypatch.setattr(operations, "host", lambda _: dict(state="signaling"))
     answer = control._stop(study)
+    diagnostics.assert_called_once_with(study)
     assert answer["outcome"] == "inconclusive" and not study.state["services"]
     assert not (study.control / "session.json").exists()
     assert (study.root / "Receipts/signal-intent.json").exists() and not operations.cli.called
+
+
+def test_stopped_interruption_cannot_retire_channels_by_backup(study, monkeypatch):
+    backup = Mock(side_effect=AssertionError("must not start a snapshot"))
+    monkeypatch.setattr(control, "snapshot", backup)
+    study.state.update(phase="ready", services={}, compute=False, volumes={"data": {}, "broker": {}, "rpc": {}})
+    with pytest.raises(Hold, match="Retain interrupted channels"):
+        control._run(study, "backup")
+    assert set(study.state["volumes"]) == {"data", "broker", "rpc"} and not backup.called

@@ -348,6 +348,10 @@ class StudyRuntime(Runtime):
         return result
 
     def stop(self, *, cancel=False):
+        if self.profile == RECOVERY and {"broker", "rpc"}.intersection(self.state["volumes"]):
+            require(not self.state.get("withdrawn") and self.state["services"].get("db")
+                    and self.sql("SELECT state FROM recovery_cases") in {"fresh", "sealed", "cancelled", "reconciled"},
+                    "Preserve the interrupted generation until authorized settlement.")
         if not cancel:
             self.drain()
         (self.control / "session.json").unlink(missing_ok=True)

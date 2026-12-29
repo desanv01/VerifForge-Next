@@ -66,6 +66,33 @@ owner=$(python3 "$ci" launch "$work/control" "$head")
 admin python -c 'from veriforge.core import database, catalog
 with database.session_factory(database.make_engine()).begin() as s: catalog.seed_catalog(s)'
 db veriforge <infra/app/recovery/roles.sql
+# Exercise the installed controller's exact ACL comparison on a real fresh
+# database before either writer can log in. Include a column-level denial.
+python3 -B - "$GITHUB_WORKSPACE/scripts" "$database" "$owner" <<'PY'
+import hashlib, subprocess, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+from daily.support import Hold
+from execution.recovery_custody import verify_identity
+policy = Path("infra/app/recovery")
+def sql(statement):
+    return subprocess.check_output(["docker", "exec", "-i", "--user", "70:70", sys.argv[2],
+        "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-h", "/socket", "-U", "postgres", "-d", "veriforge"],
+        text=True, input=statement, timeout=20)
+def verify(query):
+    verify_identity(SimpleNamespace(sql=query, policy=policy,
+        release={"policy": {"roles.sql": hashlib.sha256((policy / "roles.sql").read_bytes()).hexdigest()}},
+        state=dict(services={"db": {}}, source_workspace=sys.argv[3], mode="control", snapshot=None)))
+verify(sql)
+try:
+    verify(lambda query: sql("BEGIN; GRANT UPDATE (version) ON recovery_cases TO vf_history; " + query + "; ROLLBACK;"))
+except Hold:
+    pass
+else:
+    raise AssertionError("Unexpected column authority accepted")
+verify(sql)
+PY
 # Verify rollback and actual role denials, without committing an admission.
 db veriforge <<'SQL'
 BEGIN;

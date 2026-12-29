@@ -53,10 +53,41 @@ def _seal_report(ws):
     return dict(state="sealed", case_id=case["id"], report_sha256=case["report_sha256"])
 
 
+def _uncertain(ws):
+    """Best-effort before graceful shutdown. Never treated as a loss receipt."""
+    from daily.runtime import inspection
+    diagnostic = dict(owner=ws.owner, generation=ws.state.get("generation"), at=time.time(), accepted=False)
+    def observe(key, sample):
+        try:
+            diagnostic[key] = sample()
+        except Exception:
+            diagnostic[key] = {"unavailable": True}
+    def worker():
+        entry = ws.state["services"]["worker"]
+        item = ws._check("worker", inspection(entry["id"]), entry["operation"])
+        return {k: item["State"][k] for k in ("StartedAt", "FinishedAt", "Pid", "ExitCode", "Status", "OOMKilled")}
+    if "worker" in ws.state["services"]:
+        ident = ws.state["services"]["worker"]["id"]
+        observe("worker", worker)
+        observe("daemon", lambda: observer.events(ws, ident))
+        observe("processes", lambda: observer.processes(ident))
+    observe("sql", lambda: decisions._state(ws))
+    observe("inventory", lambda: files(ws.artifacts))
+    if "broker" in ws.state["services"]:
+        observe("broker", lambda: observer.broker(ws))
+        observe("started", lambda: observer.broker(ws, diagnostic["sql"]["delivery"]["job_id"]))
+    save(observer.directory(ws) / ("inconclusive-" + str(time.time_ns()) + ".json"), diagnostic)
+
+
 def _withdraw(ws, *, watching=False):
     """No cancellation, lease rotation, evidence cleanup or retry on uncertainty."""
     (ws.control / "session.json").unlink(missing_ok=True)
-    ws.persist(withdrawn=ws.state.get("generation"))
+    diagnostic = "retained"
+    try:
+        _uncertain(ws)
+    except Exception:
+        diagnostic = "unavailable"
+    ws.persist(withdrawn=ws.state.get("generation"), diagnostics=diagnostic)
     try:
         for role in ("api", "worker", "simulator", "broker"):
             if role in ws.state["services"]:
@@ -86,7 +117,7 @@ def _stop(ws):
         return dict(state="stopped")
     try:
         case = decisions.host(ws)
-        if case["state"] == "interrupted":
+        if case["state"] in {"interrupted", "fenced"}:
             decisions._settle_peers(ws, retain=True)
             return Runtime.stop(ws)
         if case["state"] not in {"fresh", "sealed", "reconciled", "cancelled"}:
@@ -169,6 +200,9 @@ def _run(ws, op):
     if op == "stop":
         return _stop(ws)
     if op == "backup":
+        require(not ws.state["snapshot"] and not ws.state.get("withdrawn")
+                and not ws.state["services"] and set(ws.state["volumes"]) == {"data"},
+                "Stop and settle this case before taking a backup. Retain interrupted channels.")
         return snapshot(ws)
     if op in {"enable", "history"}:
         return _open(ws, op == "enable")
@@ -226,6 +260,8 @@ def perform(args, op):
                 require(metadata["release"] == read(RECOVERY.storage / "Installations" /
                                                      (metadata["release"]["head"] + ".json")),
                         "Restore requires the original release.")
+            release = metadata["release"] if source else read(RECOVERY.installed)
+            require(release["controller"] == decisions.controller_inputs(), "Check the installed controller.")
             ws = create(root, identity, source, RECOVERY, rehearsal=op == "drill")
             try:
                 setup(ws)
@@ -244,6 +280,8 @@ def perform(args, op):
                 "Recovery engine or registered release changed.")
         private_storage(RECOVERY.storage, ws.root, ws.control, ws.record, ws.root / "Receipts", ws.root / "Quarantine")
         ws.verify_install()
+        if op not in ("stop", "inspect"):
+            decisions.check_controller(ws)
         return _run(ws, op)
 
 def menu(args, display):

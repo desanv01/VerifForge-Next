@@ -11,6 +11,20 @@ from .recovery_custody import evidence_inventory, fence, quarantine, verify_rece
 from .runtime import ROLES
 
 
+def controller_inputs():
+    from daily.support import ROOT
+    names = [ROOT / "scripts/veriforge.py"]
+    for subdir in ("daily", "execution", "guided"):
+        folder = local_path(ROOT / "scripts" / subdir)
+        names.extend(folder.rglob("*.py"))
+    return {p.relative_to(ROOT).as_posix(): digest(local_path(p).read_bytes().replace(b"\r\n", b"\n"))
+            for p in names}
+
+
+def check_controller(ws):
+    require(controller_inputs() == ws.release["controller"], "Recovery controller differs from installed release.")
+
+
 def host(ws, action="inspect", **fields):
     require(action in {"inspect", "arm", "intent", "interrupt", "reconcile", "quarantine", "authorize", "seal"},
             "Invalid decision.")
@@ -94,6 +108,7 @@ def decision(ws, case, stage, preview=False):
     start = time.monotonic()
     confirm = input("Type " + code + " to approve within five minutes. Enter declines: ").strip()
     require(confirm == code and time.monotonic() - start <= 300, "Decision declined or expired.")
+    check_controller(ws)
     require(engine() == ws.release["engine"] and binding(ws, host(ws), stage) == target, "Target changed.")
     if stage in ("R1", "R2"):
         verify_receipts(ws)
@@ -274,6 +289,7 @@ def arm(ws):
     final = _proof(ws, case, before, last, "signaling")
     require(final["processes"] == first_sample["processes"] and final["broker"] == first_sample["broker"],
             "Worker or active execution changed after intent.")
+    check_controller(ws)
     stamp = time.time_ns()
     receipt(ws, "signal-intent", dict(worker=before["worker"], at=stamp, evidence=pin, last=final))
     latest = min(cp["deadline"], cp["rq_deadline"], expires)
