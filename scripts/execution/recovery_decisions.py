@@ -231,6 +231,7 @@ def _causal_exit(ws, before, minimum, maximum):
 
 
 def preflight(ws, before):
+    start = time.monotonic()
     tree = _worker(ws, before)
     initial = _state(ws)
     require(initial["status"] == "queued" and initial["no_output"] and not initial["sent"]
@@ -245,6 +246,8 @@ def preflight(ws, before):
     peak = ws.state.get("control_peak_bytes")
     require(not status["reason"] and peak and status["available_mib"] * 1048576 > peak,
             "Insufficient headroom relative to the verified control.")
+    require(time.monotonic() - start < 30 and 0 <= time.time() - initial["now"] < 30,
+            "Queued baseline expired during inspection.")
     return dict(sql=initial, broker=queue, target=before, processes=tree, attachments=identities,
                 capacity=status, control_peak_bytes=peak)
 

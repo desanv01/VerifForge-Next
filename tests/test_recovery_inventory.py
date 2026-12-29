@@ -98,10 +98,54 @@ def test_foreign_consumer_in_last_batch_blocks_isolation(inventory, mount):
     inventory.mounts[IDS[-1]].append(mount)
     with pytest.raises(Hold, match="volume attachment|Unrelated access"):
         observer.isolation(inventory.ws)
-    assert IDS[-1] in inventory.batches[-1]
+    assert tuple(IDS[-3:]) in inventory.batches
 
 
 def test_changed_host_inventory_blocks_isolation(inventory):
     inventory.listings[-1].pop()
     with pytest.raises(Hold, match="inventory changed"):
         observer.isolation(inventory.ws)
+
+
+@pytest.mark.parametrize("mount", [
+    {"Type": "bind"}, {"Type": "bind", "Source": ""}, {"Type": "bind", "Source": None},
+    {"Type": "volume"}, {"Type": "volume", "Name": ""}, {"Type": "volume", "Name": None},
+    {"Type": "bind", "Source": "  "}, {"Type": "volume", "Name": "  "},
+])
+def test_unidentified_mount_blocks_inspection(inventory, mount):
+    inventory.mounts[IDS[-1]] = [mount]
+    with pytest.raises(Hold):
+        list(observer.attachments([IDS[-1]]))
+
+
+@pytest.mark.parametrize("wall,monotonic", [(29.5, 29.5), (30, 30), (31, 31), (1, 30), (30, 1), (-1, 1)])
+def test_sample_age_includes_inventory_scan(inventory, monkeypatch, wall, monotonic):
+    ws = inventory.ws
+    ws.state["generation"] = "e" * 32
+    ws.release["versions"] = {"app": "test"}
+    scanned = False
+    monkeypatch.setattr(observer, "time", SimpleNamespace(
+        time=lambda: 1000 + wall if scanned else 1000, monotonic=lambda: 100 + monotonic if scanned else 100))
+    monkeypatch.setattr(observer, "identity", lambda ws, role: {
+        "Id": ws.state["services"][role]["id"], "State": {"Status": "running"}})
+    monkeypatch.setattr(observer, "processes", lambda key: [{"pid": 10, "ppid": 1, "name": "test"}])
+    monkeypatch.setattr(observer, "metrics", lambda ids: {
+        key: dict(cpu_percent=1, memory_bytes=4096, pids=1) for key in ids})
+    monkeypatch.setattr(observer, "broker", lambda ws: dict(queued=0, started=0, failed=0, workers=1, finished=0))
+    monkeypatch.setattr(observer, "capacity", lambda root: dict(
+        disk_free_bytes=12 * 2**30, available_mib=4096, reason=None))
+    isolation = observer.isolation
+
+    def scan(ws):
+        nonlocal scanned
+        scanned = True
+        return isolation(ws)
+
+    monkeypatch.setattr(observer, "isolation", scan)
+    if wall < 0 or max(wall, monotonic) >= 30:
+        with pytest.raises(Hold):
+            observer.sample(ws)
+    else:
+        result = observer.sample(ws)
+        assert result["ready"] and result["checked_at"] == 1000
+    assert scanned

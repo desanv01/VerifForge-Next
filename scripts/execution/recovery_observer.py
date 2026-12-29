@@ -116,6 +116,11 @@ def attachments(ids):
             require(isinstance(mounts, list) and all(isinstance(row, dict) and row.get("Type") in
                     {"volume", "bind", "tmpfs", "image", "cluster", "npipe"} for row in mounts),
                     "Invalid container mount inventory.")
+            for row in mounts:
+                field = {"volume": "Name", "bind": "Source"}.get(row["Type"])
+                if field:
+                    require(isinstance(row.get(field), str) and row[field].strip(),
+                            "Incomplete storage attachment.")
             yield key, mounts
         require(not pending, "Incomplete attachment inventory.")
 
@@ -138,8 +143,16 @@ def isolation(ws):
     consumers = {k: set() for k in expected}
     allowed = {data["id"] for data in services.values()}
     ids = cli("ps", "-aq", "--no-trunc", limit=8).splitlines()
-    require(allowed <= set(ids), "Missing study role.")
-    for key, mounts in attachments(ids):
+    require(allowed <= set(ids) and len(ids) == len(set(ids)), "Missing or duplicate study role.")
+    # Keep independent metadata calls inside the observation window. Each
+    # batch must be complete before any decision can consume the inventory.
+    def batch(offset):
+        return list(attachments(ids[offset:offset + 96]))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        inventory = [item for group in pool.map(batch, range(0, len(ids), 96)) for item in group]
+    require(len(inventory) == len(ids) and {item[0] for item in inventory} == set(ids),
+            "Incomplete attachment inventory.")
+    for key, mounts in inventory:
         for row in mounts:
             if row.get("Name") in consumers:
                 consumers[row["Name"]].add(key)
@@ -173,6 +186,7 @@ def metrics(ids):
 
 
 def sample(ws):
+    checked_at, started = time.time(), time.monotonic()
     roles = {}
     def observe(role):
         service = identity(ws, role)
@@ -191,7 +205,9 @@ def sample(ws):
     idle = bool(counters and not any(counters[k] for k in ("queued", "started", "failed")))
     if len(active) == len(ROLES) and idle:
         isolation(ws)
-    return dict(workspace_id=ws.owner, generation=ws.state["generation"], checked_at=time.time(),
+    require(0 <= time.monotonic() - started < 30 and 0 <= time.time() - checked_at < 30,
+            "Recovery observation expired during inspection.")
+    return dict(workspace_id=ws.owner, generation=ws.state["generation"], checked_at=checked_at,
                 disk_free_bytes=available["disk_free_bytes"], roles=roles,
                 memory_available_bytes=available["available_mib"] * 1048576, versions=ws.release["versions"],
                 ready=len(active) == len(ROLES) and idle and not available["reason"], reason=available["reason"],
