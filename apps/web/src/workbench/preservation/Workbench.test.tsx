@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { Archive, Campaign, Download, Operation, Stage, State } from './api'
 import { PreservationWorkbench } from './Workbench'
@@ -275,10 +275,14 @@ describe('local preservation rehearsal', () => {
     const s = state()
     await pair(s)
     answer(preview(s))
-    fireEvent.click(button('Preview capture'))
-    await screen.findByRole('dialog')
+    // The dialog is visible before the passive focus listener is reinstalled.
+    // Flush the resolved preview and its effects before simulating focus.
+    await act(async () => { fireEvent.click(button('Preview capture')) })
+    expect(screen.getByRole('dialog')).toBeVisible()
     answer({...s,generation:s.generation+1})
     fireEvent(window,new Event('focus'))
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(request.mock.calls[2][0]).toBe('/api/preservation/state')
     expect(await screen.findByRole('alert')).toHaveTextContent('Run inputs changed')
     expect(screen.queryByRole('dialog')).toBeNull()
     answer({error:'Revoked'},401)
