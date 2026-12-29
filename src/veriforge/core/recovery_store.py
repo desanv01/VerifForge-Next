@@ -214,11 +214,14 @@ def apply_request(session, case, launch, action, key, body, *, root, ready):
         ready("simulation")
         admission = _start(session, key, launch, root)
         session.refresh(case)
+        # PostgreSQL's clock query also autoflushes in SQLAlchemy 2.1.
+        # Finish all SQL before changing the locked case.
+        expiry = (min(int(epoch_now(session)) + 300, int(launch["expires_at"]))
+                  if case.mode == "control" else None)
         case.generation = launch["generation"]
         case.original_id = admission["attempt_id"]
         case.state = "control" if case.mode == "control" else "held"
-        if case.mode == "control":
-            case.expires_at = min(int(epoch_now(session)) + 300, int(launch["expires_at"]))
+        case.expires_at = expiry
         payload.update(attempt_id=case.original_id, inputs=admission["inputs"])
     elif action == "replacement":
         require(case.state == "authorized" and case.mode == "drill" and not case.replacement_id)

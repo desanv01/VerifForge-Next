@@ -241,7 +241,11 @@ class StudyRuntime(Runtime):
 
     def _open_session(self, compute, available):
         self.ensure_db()
-        intact = self.seal()
+        if self.profile == RECOVERY and not compute and self.sql("SELECT state FROM recovery_cases") == "interrupted":
+            from .recovery_custody import seal
+            intact = seal(self, interrupted=True)
+        else:
+            intact = self.seal()
         if self.profile in (RISCV, FIRMWARE):
             require(not compute or intact, "Check damaged study evidence in history before running studies.")
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),

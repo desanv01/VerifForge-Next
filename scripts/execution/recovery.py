@@ -28,6 +28,11 @@ def _reference(ws):
             and registered["sha256"] == digest((root / "Receipts" / "control.json").read_bytes())
             and sealed["owner"] == other.owner and sealed["head"] == ws.release["head"]
             and sealed["body"]["files"] == files(other.artifacts), "The clean control changed or is active.")
+    peak = sealed["body"]["peak_bytes"]
+    require(type(peak) is int and peak > 0 and ws.state.get("control_peak_bytes", peak) == peak,
+            "Control telemetry changed.")
+    if "control_peak_bytes" not in ws.state:
+        ws.persist(control_peak_bytes=peak)
     return sealed["body"]["control"]
 
 
@@ -40,6 +45,7 @@ def _seal_report(ws):
     if case["mode"] == "drill":
         require(case["export"] and case["export"]["status"] == "completed", "Prepare the verified export first.")
         extra["control"] = _reference(ws)
+    decisions.verify_receipts(ws)
     if case["state"] != "sealed":
         pin = decisions.receipt(ws, "report-" + str(case["version"]), case)
         case = decisions.change(ws, case, "seal", pin, **extra)
@@ -47,23 +53,59 @@ def _seal_report(ws):
     return dict(state="sealed", case_id=case["id"], report_sha256=case["report_sha256"])
 
 
+def _withdraw(ws, *, watching=False):
+    """No cancellation, lease rotation, evidence cleanup or retry on uncertainty."""
+    (ws.control / "session.json").unlink(missing_ok=True)
+    ws.persist(withdrawn=ws.state.get("generation"))
+    try:
+        for role in ("api", "worker", "simulator", "broker"):
+            if role in ws.state["services"]:
+                # The ordinary stop is graceful with no kill escalation. After
+                # signal intent, wait for the worker to go idle before any stop.
+                if role == "worker" and (ws.root / "Receipts" / "signal-intent.json").exists():
+                    until = time.monotonic() + 90
+                    while ws.service(role)["State"]["Running"] and observer.broker(ws)["started"]:
+                        require(time.monotonic() < until, "Uncertain worker is not idle. Preserve the case.")
+                        time.sleep(1)
+                ws.stop_role(role)
+        if "db" in ws.state["services"]:
+            try:
+                decisions.fence(ws)
+            finally:
+                ws.persist(compute=False)
+                Runtime.stop(ws)
+        return dict(state="withdrawn", outcome="inconclusive", retained="database, channels and all evidence")
+    finally:
+        if not watching:
+            observer.end(ws)
+
+
 def _stop(ws):
     if not ws.state["services"]:
         observer.end(ws)
         return dict(state="stopped")
-    case = decisions.host(ws)
-    require(case["state"] in {"fresh", "cancelled", "sealed", "reconciled", "interrupted", "fenced"}
-            or not ws.state["compute"] and set(ws.state["services"]) == {"db"},
-            "Inspect pending work. Cancel a queued attempt or finish its authorized settlement first.")
-    if case["state"] in {"interrupted", "fenced"}:
-        decisions._settle_peers(ws)
-        return Runtime.stop(ws)
-    result = ws.stop()
-    observer.end(ws)
+    try:
+        case = decisions.host(ws)
+        if case["state"] == "interrupted":
+            decisions._settle_peers(ws, retain=True)
+            return Runtime.stop(ws)
+        if case["state"] not in {"fresh", "sealed", "reconciled", "cancelled"}:
+            return _withdraw(ws)
+        result = ws.stop()
+    except BaseException:
+        if ws.state["services"] and not ws.state.get("withdrawn"):
+            _withdraw(ws)
+        raise
+    finally:
+        observer.end(ws)
     if case["mode"] == "control" and case["state"] == "sealed" and not ws.state["snapshot"]:
         path = ws.root / "Receipts" / "control.json"
         if not path.exists():
-            pin = decisions.receipt(ws, "control", dict(control=case["control"], files=files(ws.artifacts)))
+            folder = observer.directory(ws)
+            peak = read(folder / (read(folder / "owner.json")["token"] + ".peak"))["bytes"]
+            require(type(peak) is int and peak > 0, "Missing control peak sample.")
+            pin = decisions.receipt(ws, "control", dict(control=case["control"], files=files(ws.artifacts),
+                                                       peak_bytes=peak))
             save(CONTROL / (ws.release["head"] + ".json"), dict(root=str(ws.root), sha256=pin))
     return result
 
@@ -77,7 +119,8 @@ def _open(ws, compute):
         status = observer.capacity(ws.root)
         require(not status["reason"], status["reason"] or "Check resource availability.")
         case = decisions.host(ws)
-        require(case["state"] in ("fresh", "reconciled"), "This case can open only for history.")
+        require(not ws.state.get("withdrawn") and case["state"] in ("fresh", "reconciled"),
+                "This case can open only for history.")
         if case["mode"] == "drill":
             _reference(ws)
             saved, _ = snapshot_info(Path(ws.state.get("baseline", "")), RECOVERY)
@@ -103,13 +146,25 @@ def _inspect(ws):
         result["case"] = case
         stage = {"held": "F1", "interrupted": "R1", "reconciled": "R2"}.get(case["state"])
         if stage and ws.state["mode"] == "drill" and not ws.state["snapshot"]:
-            result["decision"] = decisions.decision(ws, case, stage, preview=True)
+            if stage == "R1":
+                result["stale_after"] = case["original"]["heartbeat_at"] + 300
+                if set(ws.state["services"]) != {"db"} or case["epoch_now"] <= result["stale_after"]:
+                    return result
+            elif not ws.state["compute"]:
+                return result
+            decisions.verify_receipts(ws)
+            preview = decisions.decision(ws, case, stage, preview=True)
+            if stage == "F1":
+                result["baseline"] = decisions.preflight(ws, preview["target"])
+            result["decision"] = preview
     return result
 
 
 def _run(ws, op):
     require(ws.state["phase"] == "ready", "Check recovery workspace setup.")
     if op == "inspect":
+        if not ws.state["services"] and ws.state["mode"] == "drill" and (ws.root / "Receipts" / "loss.json").exists():
+            ws.ensure_db()
         return _inspect(ws)
     if op == "stop":
         return _stop(ws)
@@ -133,7 +188,12 @@ def _run(ws, op):
     status = observer.sample(ws)
     require(status["ready"], "Check available resources.")
     if op == "arm":
-        return decisions.arm(ws)
+        try:
+            return decisions.arm(ws)
+        except BaseException:
+            if (ws.root / "Receipts" / "F1.json").exists():
+                _withdraw(ws)
+            raise
     require(op == "authorize", "Unrecognized recovery operation.")
     case = decisions.host(ws)
     pin, expiry = decisions.decision(ws, case, "R2")

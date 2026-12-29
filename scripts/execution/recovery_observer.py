@@ -19,7 +19,7 @@ if __name__ == "__main__":
     raise SystemExit
 
 from daily.runtime import OWNER, inspection
-from daily.support import (CONTEXT, Hold, clean_environment, cli, engine, local_path,
+from daily.support import (CONTEXT, HOME, Hold, clean_environment, cli, digest, engine, exclusive, local_path,
                            read, require, save)
 from .profile import RECOVERY
 from .riscv import capacity as memory
@@ -109,6 +109,8 @@ def isolation(ws):
     channels = {"data": {"db"}, "socket": {"db", "worker", "api"},
                 "broker": {"worker", "broker"}, "rpc": {"worker", "simulator"}}
     channels = {key: roles.intersection(services) for key, roles in channels.items() if roles.intersection(services)}
+    if set(services) == {"db"}:
+        channels.update({k: set() for k in ("broker", "rpc") if k in ws.state["volumes"]})
     require(set(ws.state["volumes"]) == set(channels), "Unexpected volume registry.")
     expected = {ws.vol(k): {services[r]["id"] for r in roles} for k, roles in channels.items()}
     consumers = {k: set() for k in expected}
@@ -207,6 +209,27 @@ def _events(ws, since, destination, started, failed):
                 proc.terminate()
 
 
+def _orphaned(ws):
+    # The host holds both kernel locks throughout arm(). A crash releases
+    # them. Only an accepted F1 for this launch allows graceful withdrawal.
+    receipt = ws.root / "Receipts" / "F1.json"
+    if not ws.state["compute"] or not receipt.exists():
+        return False
+    from .recovery import _withdraw
+    target = read(receipt)["body"]
+    if target["generation"] != ws.state["generation"]:
+        return False
+    with exclusive(HOME / "Locks" / "controlled-recovery", wait=0), \
+            exclusive(HOME / "Locks" / digest(str(ws.root).casefold().encode()), wait=0):
+        require(target["workspace"] == ws.owner and target["engine"] == engine(), "Observer target changed.")
+        from .workspace import select
+        current = select(ws.root, RECOVERY)
+        if current.state["compute"] and current.state["generation"] == target["generation"]:
+            _withdraw(current, watching=True)
+            return True
+    return False
+
+
 def watch(root, token):
     from .workspace import select
     ws = select(local_path(root), RECOVERY)
@@ -228,6 +251,8 @@ def watch(root, token):
             save(folder / (token + ".live"), dict(pid=os.getpid(), at=time.time()))
             try:
                 ws = select(root, RECOVERY)
+                if _orphaned(ws):
+                    break
                 if "api" in ws.state["services"] and ws.state["services"]["api"]["id"]:
                     health = sample(ws)
                     save(ws.control / "observer.json", health)
