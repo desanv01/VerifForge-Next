@@ -12,6 +12,7 @@ from . import adopt, capture, census, compare, fixtures, readback
 from .capture import commit, encoded, metadata, sha
 from .engine import Engine, require
 from .journal import read_file
+from .pg_tools import ALPINE_IMAGE, ALPINE_TOOLS, PG_VERSION
 
 GIB = 1024**3
 KINDS = ("capture","restore","clone","migrate","recover","publish")
@@ -39,14 +40,16 @@ def host_free():
 def capacity(e, folder):
     host_disk, host_memory = shutil.disk_usage(folder).free, host_free()
     require(host_disk >= 8*GIB and host_memory >= 2*GIB, "Insufficient host resources")
+    # Only the reviewed Alpine layout is admitted. A helper's client directory
+    # must never become a fallback for a missing source binary.
+    checks = "\n".join(f"test -x {path}\n{path} --version" for path in ALPINE_TOOLS.values())
     raw = e.text("run",*e.flags,"--entrypoint","sh",e.pg,"-ec",
-                 """df -Pk /var/lib/postgresql/data | tail -1
-grep MemAvailable /proc/meminfo
-postgres --version; pg_dump --version; pg_restore --version; pg_controldata --version""")
+                 "export LC_ALL=C\ndf -Pk /var/lib/postgresql/data | tail -1\n"
+                 "grep MemAvailable /proc/meminfo\n" + checks)
     disk, mem, *tools = raw.splitlines()
     disk, mem = int(disk.split()[3])*1024, int(mem.split()[1])*1024
-    require(disk>=8*GIB and mem>=2*GIB and len(tools)==4
-            and all(" 16.13" in t for t in tools), "Engine capacity or tools differ")
+    expected = [f"{name} (PostgreSQL) {PG_VERSION}" for name in ALPINE_TOOLS]
+    require(disk>=8*GIB and mem>=2*GIB and tools==expected, "Engine capacity or tools differ")
     return dict(host_disk=host_disk,host_memory=host_memory,docker_disk=disk,docker_memory=mem,tools=tools)
 
 
@@ -56,6 +59,11 @@ def engine_pin(e):
         require(endpoint == "npipe:////./pipe/dockerDesktopLinuxEngine", "Non-local engine")
     info = e.text("info","--format","{{.ID}} {{.OSType}} {{.Architecture}}")
     require(info.endswith(" linux x86_64"), "Unsupported Docker platform")
+    # Linux CI can resolve the pinned manifest to a platform-specific image ID.
+    if e.pg != ALPINE_IMAGE:
+        require(os.name == "posix" and
+                e.text("image","inspect","postgres@"+ALPINE_IMAGE,"--format","{{.Id}}") == e.pg,
+                "PostgreSQL image does not match the reviewed Alpine profile")
     require(e.text("image","inspect",e.pg,e.tools,"--format","{{.Id}}").splitlines()
             == [e.pg,e.tools], "Local images differ")
     return sha(info.encode())
@@ -255,7 +263,7 @@ class Workflow:
         after = self.snapshots["adopted"]
         with e.database("b",readonly=True) as db:
             compare.verify(after,census.census(db.sql,**({"migrated":True} if self.revision!="15" else {})),target="15")
-            dump = e.call("exec",db.cid,"pg_dump","-Fc","--schema=public","--no-owner","--no-privileges",
+            dump = e.call("exec",db.cid,ALPINE_TOOLS["pg_dump"],"-Fc","--schema=public","--no-owner","--no-privileges",
                           "-U","postgres","-d","veriforge",timeout=120)
             compare.verify(after,census.census(db.sql,**({"migrated":True} if self.revision!="15" else {})),target="15")
         files = self.cold("b")[0]
@@ -283,7 +291,7 @@ class Workflow:
             census.require_match(db.sql("SELECT system_identifier::text FROM pg_control_system()")!=after["database"]["cluster"],
                     "Reused logical cluster")
             census.require_match(db.sql("SELECT count(*) FROM pg_tables WHERE schemaname='public'")=="0","Occupied restore")
-            e.call("exec","-i",db.cid,"pg_restore","--schema=public","--single-transaction","--exit-on-error","--no-owner",
+            e.call("exec","-i",db.cid,ALPINE_TOOLS["pg_restore"],"--schema=public","--single-transaction","--exit-on-error","--no-owner",
                    "--no-privileges","-U","postgres","-d","veriforge",data=backup_dump,timeout=120)
             restored = self.observe(db,"c","15")
             census.require_match(restored["database"]["cluster"] != after["database"]["cluster"],"Reused logical cluster")

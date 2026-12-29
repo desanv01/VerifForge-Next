@@ -10,18 +10,20 @@ import tarfile
 from .engine import DATA, require
 from .census import require_match
 from .journal import read_file, encoded, unique
+from .pg_tools import ALPINE_TOOLS
 
 LIMIT = 160 * 1024**2
 FILES = "/var/lib/postgresql/files"
 CLEAR = 'test -z "$(ls -A data)" && test -z "$(ls -A files)" || exit 2'
 CHOWN = "chown 70:70 files; chmod 700 files"
-COLD = """
+COLD = f"""
 test ! -e data/postmaster.pid
 test "$(cat data/PG_VERSION)" = 16
 export LC_ALL=C
-pg_controldata data | grep -Eq '^Database cluster state: +shut down$'
-pg_controldata data | grep -Eq "^Database system identifier: +$1$"
-test "$(du -sk data files | awk '{s+=$1}END{print s}')" -le 131072
+control=$({ALPINE_TOOLS['pg_controldata']} data)
+printf '%s\\n' "$control" | grep -Eq '^Database cluster state: +shut down$'
+printf '%s\\n' "$control" | grep -Eq "^Database system identifier: +$1$"
+test "$(du -sk data files | awk '{{s+=$1}}END{{print s}}')" -le 131072
 tar cf - data files
 """
 

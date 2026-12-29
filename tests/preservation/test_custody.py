@@ -521,7 +521,8 @@ def test_recovery_requires_fresh_c_and_byte_exact_backup(rehearsal, monkeypatch,
     if fault is None:
         flow.recover()
         dump, restore = flow.e.call.call_args_list
-        assert "pg_dump" in dump.args and "pg_restore" in restore.args
+        assert dump.args[2] == "/usr/local/bin/pg_dump"
+        assert restore.args[3] == "/usr/local/bin/pg_restore"
         assert {"--single-transaction", "--exit-on-error", "--schema=public"} <= set(restore.args)
         assert restore.kwargs["data"] == b"synthetic dump"
         assert observe.call_args_list == [call(b.sql), call(b.sql), call(c.sql, restored=True)]
@@ -535,7 +536,7 @@ def test_recovery_requires_fresh_c_and_byte_exact_backup(rehearsal, monkeypatch,
         flow.recover()
     assert flow.e.call.call_count == 1
     dump = flow.e.call.call_args
-    assert "pg_dump" in dump.args
+    assert dump.args[2] == "/usr/local/bin/pg_dump"
     if fault not in {"same-cluster", "occupied"}:
         write.assert_not_called()
     else:
