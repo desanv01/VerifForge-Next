@@ -1,5 +1,9 @@
 # VerifForge Next upgrade roadmap
 
+## Controlled recovery
+
+[Group 12](CONTROLLED_RECOVERY.md) adds an isolated Windows FIFO study, a clean control and separate operator decisions for interruption, reconciliation and replacement. [Issue #3](https://github.com/desanv01/VerifForge-Next/issues/3) tracks installed proof separately from the Linux control. The historical archive and earlier workspaces remain outside the experiment.
+
 ## Firmware MMIO studies
 
 [Group 10](FIRMWARE_STUDIES.md) separates live, reviewed firmware execution from recorded STATUS inspection. [Issue 99](https://github.com/desanv01/VerifForge-Next/issues/99) tracks two approvals, the one-line register correction and seven executions. [Issue 7](https://github.com/desanv01/VerifForge-Next/issues/7) retains historical import.

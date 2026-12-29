@@ -1,0 +1,3 @@
+recovery daemon vf_api
+recovery bin vf_worker
+recovery daemon vf_history

@@ -5,7 +5,7 @@ import secrets
 import time
 from urllib.request import build_opener, ProxyHandler
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, PROFILES
 from daily.runtime import Runtime, OP, OWNER, NoRedirect, choose_port
 from daily.support import ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
 
@@ -177,6 +177,7 @@ class StudyRuntime(Runtime):
         cli("start", ident, step="Start study " + role)
 
     def admin(self, operation):
+        require(self.profile != RECOVERY or operation == "seed", "Use the controlled settlement protocol.")
         commands = {
             "seed": "from veriforge.core import catalog,database\nwith database.session_factory(database.make_engine()).begin() as s: catalog.seed_catalog(s)",
             "seal-guided": "from veriforge.core.guided_owner import seal; seal()",
@@ -205,6 +206,8 @@ class StudyRuntime(Runtime):
         raise Hold("Study Workbench unavailable. Stop and check the installed release.")
 
     def open(self, compute=False):
+        if self.profile == RECOVERY:
+            require(not (compute and self.state.get("snapshot")), "Recovery restores are history only.")
         require(self.state["phase"] == "ready", "Complete study setup first.")
         require(not (compute and self.profile == GUIDED and self.state.get("snapshot")),
                 "Restored Guided workspaces are read-only. Select the original to run studies.")
@@ -238,7 +241,11 @@ class StudyRuntime(Runtime):
 
     def _open_session(self, compute, available):
         self.ensure_db()
-        intact = self.seal()
+        if self.profile == RECOVERY and not compute and self.sql("SELECT state FROM recovery_cases") == "interrupted":
+            from .recovery_custody import seal
+            intact = seal(self, interrupted=True)
+        else:
+            intact = self.seal()
         if self.profile in (RISCV, FIRMWARE):
             require(not compute or intact, "Check damaged study evidence in history before running studies.")
         session = dict(workspace_id=self.owner, display_name=self.root.name, generation=secrets.token_hex(16),
@@ -248,6 +255,12 @@ class StudyRuntime(Runtime):
             session["capacity"] = available
         if self.profile in (AXI_LITE, RISCV, FIRMWARE):
             session["profile"] = self.profile.slug
+        if self.profile == RECOVERY:
+            from .recovery_observer import capacity
+            session.update(profile="recovery", mode=self.state["mode"], app_head=self.release["head"],
+                           source_workspace=self.state.get("source_workspace", self.owner),
+                           restored=bool(self.state["snapshot"]), versions=self.release["versions"],
+                           capacity=capacity(self.root))
         path = self.control / "session.json"
         (self.control / "drain").unlink(missing_ok=True)
         save(path, session)
@@ -281,6 +294,9 @@ class StudyRuntime(Runtime):
         return result
 
     def seal(self):
+        if self.profile == RECOVERY:
+            from .recovery_custody import seal
+            return seal(self)
         guided = self.profile == GUIDED
         self.sql(SEAL + (" ALTER ROLE vf_guided NOLOGIN;" if guided else ""))
         writers = "'vf_api','vf_worker'" + (",'vf_guided'" if guided else "")
@@ -332,6 +348,10 @@ class StudyRuntime(Runtime):
         return result
 
     def stop(self, *, cancel=False):
+        if self.profile == RECOVERY and {"broker", "rpc"}.intersection(self.state["volumes"]):
+            require(not self.state.get("withdrawn") and self.state["services"].get("db")
+                    and self.sql("SELECT state FROM recovery_cases") in {"fresh", "sealed", "cancelled", "reconciled"},
+                    "Preserve the interrupted generation until authorized settlement.")
         if not cancel:
             self.drain()
         (self.control / "session.json").unlink(missing_ok=True)

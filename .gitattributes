@@ -39,6 +39,8 @@ src/veriforge/planner/flash.py text eol=lf
 src/veriforge/planner/guided_context.py text eol=lf
 src/veriforge/planner/usage.py text eol=lf
 scripts/ci_guided_fifo.sh text eol=lf
+scripts/ci_recovery.sh text eol=lf
 # The Windows launcher verifies these policy files against the staged Git blobs.
 infra/app/riscv/** text eol=lf
 infra/app/firmware/** text eol=lf
+infra/app/recovery/** text eol=lf

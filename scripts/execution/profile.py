@@ -27,7 +27,7 @@ class Profile:
 
     @property
     def adapter(self):
-        return "fifo" if self.slug == "guided" else self.slug
+        return "fifo" if self.slug in ("guided", "recovery") else self.slug
 
     @property
     def release_env(self):
@@ -35,7 +35,7 @@ class Profile:
 
     @property
     def worker(self):
-        return f"veriforge.core.{self.adapter}_runtime"
+        return f"veriforge.core.{self.slug if self.slug == 'recovery' else self.adapter}_runtime"
 
     @property
     def simulator(self):
@@ -53,7 +53,9 @@ RISCV = Profile("riscv", "RISC-V", ROOT / "infra/app/riscv",
                 "veriforge.api.riscv_workbench", 18009)
 FIRMWARE = Profile("firmware", "Firmware MMIO", ROOT / "infra/app/firmware",
                    "veriforge.api.firmware_workbench", 18010)
-PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED, RISCV, FIRMWARE)
+RECOVERY = Profile("recovery", "Recovery", ROOT / "infra/app/recovery",
+                   "veriforge.api.recovery_workbench", 18011)
+PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED, RISCV, FIRMWARE, RECOVERY)
 MARKERS = ("workspace.json", *(p.slug + ".json" for p in PROFILES))
 
 

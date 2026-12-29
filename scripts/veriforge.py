@@ -9,7 +9,7 @@ import time
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, PROFILES, for_action
+from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, PROFILES, for_action
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
 from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
@@ -18,7 +18,10 @@ ACTIONS = ("install", "create", "open", "status", "reconnect", "restart-api", "r
            "stop", "recover", "verify", "withdraw", "approve", "backup", "restore", "retire-clone", "logs",
            "use-installed", "rollback-release", "enroll-fifo", "withdraw-fifo")
 DEFAULT_PACKET = ROOT / ".coordination/group-02/install/evidence"
-STUDY_ACTIONS = tuple(profile.slug + "-" + name for profile in PROFILES for name in (
+RECOVERY_ACTIONS = tuple("recovery-" + name for name in (
+    "install", "control", "drill", "history", "enable", "inspect", "stop", "backup",
+    "restore", "observe", "arm", "reconcile", "authorize", "seal"))
+STUDY_ACTIONS = RECOVERY_ACTIONS + tuple(profile.slug + "-" + name for profile in PROFILES if profile != RECOVERY for name in (
     "install", "create", "history", "enable", "restart-api", "status", "stop", "cancel-stop",
     "backup", "restore", "recover", "use-installed", "rollback")) + ("guided-provider",)
 
@@ -212,9 +215,14 @@ def menu(args):
         print(" M  Firmware MMIO       |   Boot, STATUS transfers and repair")
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
         print(" H  Preservation        |   Historical archive and rehearsals")
+        print(" C  Controlled recovery |   Isolated FIFO worker and history")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
             return 0
+        if option == "c":
+            from execution.recovery import menu as recovery_menu
+            recovery_menu(args, display)
+            continue
         if option == "h":
             from preservation.install import menu as preservation_menu
             preservation_menu()
@@ -286,6 +294,8 @@ def main():
         parser.error("Specify the exact target with --workspace.")
     if args.packet and args.action != "create" or args.snapshot and args.action not in {"restore", *(p.slug + "-restore" for p in PROFILES)}:
         parser.error("--packet is only for create and --snapshot is only for restore.")
+    if args.action in RECOVERY_ACTIONS and args.action != "recovery-install" and not args.workspace:
+        parser.error("Choose a new or registered Recovery studies folder with --workspace.")
     if not args.workspace and args.action in STUDY_ACTIONS:
         args.workspace = for_action(args.action).default
     if not args.workspace:
