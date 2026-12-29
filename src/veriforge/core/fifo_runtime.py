@@ -9,7 +9,7 @@ import threading
 import time
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from . import artifacts, service
 from .database import Campaign, EvidenceExport, make_engine, session_factory
@@ -43,6 +43,14 @@ def enabled():
         return False
 
 
+def _ordinary():
+    # Recovery shares the simulator and session format, never this reconciler.
+    try:
+        return enabled() and current().get("profile") != "recovery"
+    except RuntimeError:
+        return False
+
+
 def readiness():
     flags = dict(worker=False, queue=False, simulator=False, export=False)
     try:
@@ -67,7 +75,7 @@ def valid_job(kind, ident):
 def deliver(kind, ident):
     from . import fifo_execution
     from .fifo_transport import simulate
-    if not enabled() or not valid_job(kind, ident):
+    if not _ordinary() or not valid_job(kind, ident):
         return {"accepted": False}
     if kind == "attempt":
         return fifo_execution.execute_attempt(ident, runner=simulate)
@@ -79,7 +87,7 @@ class Dispatcher:
         self.queue = queue
 
     def send(self, kind, ident):
-        if not enabled() or not valid_job(kind, ident):
+        if not _ordinary() or not valid_job(kind, ident):
             raise RuntimeError("Dispatch disabled")
         self.queue.enqueue(TARGET, kind, ident, job_timeout=TIMEOUT[kind], result_ttl=0, failure_ttl=60)
 
@@ -95,7 +103,7 @@ def reconcile(dispatcher, worker, stop):
     from .fifo_transport import ping
     sessions = session_factory(make_engine())
     stage = HEALTH.with_suffix(".pending")
-    while not stop.is_set() and enabled():
+    while not stop.is_set() and _ordinary():
         try:
             with sessions.begin() as db:
                 service.recover_stale(db)
@@ -122,6 +130,9 @@ def revoke():
     """Controller only, with API and worker stopped. Never replay stale queue entries."""
     sessions = session_factory(make_engine())
     with sessions.begin() as db:
+        # This owner helper has only a database socket, no launcher mount.
+        if inspect(db.connection()).has_table("recovery_cases"):
+            raise RuntimeError("Controlled recovery requires explicit reconciliation")
         service.recover_stale(db, stale_seconds=0)
         for ident in db.scalars(select(Campaign.id).where(Campaign.execution_status.in_(("queued", "running")))):
             service.cancel(db, ident)
@@ -144,7 +155,7 @@ def work():
                 raise RuntimeError("Unexpected FIFO job")
             return super().execute_job(job, queue)
 
-    if not enabled():
+    if not _ordinary():
         raise RuntimeError("No execution grant")
     _worker_deadline = time.monotonic() + min(28800, current()["expires_at"] - time.time())
     connection = Redis(unix_socket_path="/broker/valkey", socket_connect_timeout=3)

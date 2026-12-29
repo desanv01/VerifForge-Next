@@ -37,7 +37,9 @@ def test_explicit_top_level_profile_selection():
     assert for_action("axi_lite-restore") == AXI_LITE
     with pytest.raises(ValueError):
         for_action("unknown-history")
-    assert len(set(launcher.STUDY_ACTIONS)) == 13 * len(PROFILES) + 1
+    assert len(set(launcher.STUDY_ACTIONS)) == 13 * (len(PROFILES) - 1) + 1 + len(launcher.RECOVERY_ACTIONS)
+    assert for_action("recovery-arm") == launcher.RECOVERY
+    assert not {"recovery-recover", "recovery-cancel-stop", "recovery-use-installed"} & set(launcher.STUDY_ACTIONS)
     assert for_action("guided-provider") == GUIDED
 
 

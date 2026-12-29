@@ -193,13 +193,17 @@ def _valid_id(key):
         return False
 
 
-def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
+def execute_attempt(attempt_id, *, runner, sessions=None, root=None, recovery=None):
     """Fixed worker entry. The caller supplies the isolated simulator transport."""
     if not _valid_id(attempt_id) or not fifo_runtime.enabled():
         return {"accepted": False}
     launch = fifo_runtime.current()
+    if (launch.get("profile") == "recovery") != (recovery is not None):
+        return {"accepted": False}
     sessions = sessions or session_factory(make_engine())
     with sessions.begin() as session:
+        if recovery is not None:
+            recovery.guard(session, "claim")
         try:
             _, row = attempt(session, attempt_id)
         except service.NotFound:
@@ -228,6 +232,8 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
         while not done.wait(10):
             try:
                 with sessions.begin() as session:
+                    if recovery is not None:
+                        recovery.guard(session, "heartbeat")
                     if live() and service.heartbeat(session, attempt_id, lease):
                         continue
             except Exception:
@@ -245,6 +251,8 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
             raise ValueError("Output or lease unavailable")
         result = AttemptResult.model_validate(runner(experiment, output, cancel_event=token, stimulus_bytes=raw))
         with sessions.begin() as session:
+            if recovery is not None:
+                recovery.guard(session, "checking")
             row = service.lock(session, campaign_id)
             if not live() or token.cancelled or not service.authorized(session, attempt_id, lease):
                 raise ValueError("Lease revoked")
@@ -262,7 +270,11 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
             # runner exception strings, partial traces, scratch files or paths.
             result = result.model_copy(update={"trace": (), "artifacts": (), "uncertainties": (),
                                                 "requirement_coverage": ()})
+        if recovery is not None:
+            recovery.before_publication(result, verified, live)
         with sessions.begin() as session:
+            if recovery is not None:
+                recovery.guard(session, "finalize")
             row = service.lock(session, campaign_id)
             if (not live() or token.cancelled or not service.authorized(session, attempt_id, lease)
                     or event(session, row, "fifo.admitted") != admission):
@@ -291,6 +303,10 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
                 raise ValueError("Publication revoked")
         return {"accepted": True}
     except Exception as error:
+        if recovery is not None:
+            # The dedicated worker fences uncertain effects. Never turn a lost
+            # publication reply or a checkpoint timeout into another finalizer.
+            raise
         with sessions.begin() as session:
             service.lock(session, campaign_id)
             if not service.authorized(session, attempt_id, lease):
@@ -308,12 +324,16 @@ def execute_attempt(attempt_id, *, runner, sessions=None, root=None):
         pulse.join(timeout=2)
 
 
-def execute_export(export_id, *, sessions=None, root=None):
+def execute_export(export_id, *, sessions=None, root=None, recovery=None):
     if not _valid_id(export_id) or not fifo_runtime.enabled():
         return {"accepted": False}
     sessions = sessions or session_factory(make_engine())
     launch = fifo_runtime.current()
+    if (launch.get("profile") == "recovery") != (recovery is not None):
+        return {"accepted": False}
     with sessions() as session:
+        if recovery is not None:
+            recovery.guard(session, "claim")
         try:
             job = export(session, export_id)
         except service.NotFound:
@@ -327,5 +347,6 @@ def execute_export(export_id, *, sessions=None, root=None):
         if (not _authorized(admission, launch, job.attempt_id)
                 or admission["publication_sha256"] != service.digest(event(session, row, "fifo.published"))):
             return {"accepted": False}
-    return artifacts.execute_export(export_id, sessions=sessions, root=root,
-                                    fifo_workspace=launch["workspace_id"], guard=lambda: active(launch))
+    return artifacts.execute_export(
+        export_id, sessions=sessions, root=root, fifo_workspace=launch["workspace_id"],
+        guard=lambda: active(launch) and (recovery is None or recovery.export_active()))

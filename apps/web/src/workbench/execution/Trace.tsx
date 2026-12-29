@@ -8,6 +8,7 @@ import { Facts } from '../views/shared'
 import { Download, identity, locationFor, Notice, OtherAttempt, Outcome, title, useDesk, useOther, useSaved } from './common'
 import { difference, label, mismatch, samples, short } from './model'
 import type { Campaign } from './model'
+import type { Client } from './api'
 
 const lanes = [
   ['reset','Reset','hot'],['read','Read request','request'],['read_accepted','Read predicted','accent'],
@@ -48,8 +49,12 @@ function Values({ sample:s }: { sample?: Sample }) {
   </div>
 }
 
-export function Trace({ c,cycle,select }: Cycle) {
+export function Trace(props: Cycle) {
   const { api } = useDesk()
+  return <CycleTrace {...props} api={api}/>
+}
+
+export function CycleTrace({ c,cycle,select,api }: Cycle & { api:Client }) {
   const rows = samples(c)
   const id = identity(c)
   const [zoom,scale] = useSaved('zoom',36,n => [28,36,48,64,80].includes(n))

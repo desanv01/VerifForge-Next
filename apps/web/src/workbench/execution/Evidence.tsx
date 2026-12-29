@@ -176,7 +176,7 @@ export function Archive({ c,desk,profile="fifo" }: { c:ArchiveRecord;desk:Export
   </div>
 }
 
-function Verify({ c,job,desk,profile }: { c:ArchiveRecord;job:ExportJob;desk:ExportDesk;profile:ArchiveProfile }) {
+export function Verify({ c,job,desk,profile }: { c:ArchiveRecord;job:ExportJob;desk:Pick<ExportDesk,'api'>;profile:ArchiveProfile }) {
   const { api } = desk
   const members = archiveMembers(profile)
   const controller = useRef<AbortController | null>(null)

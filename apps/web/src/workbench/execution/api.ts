@@ -8,11 +8,14 @@ const axiLite = () => meta('profile') === 'axi_lite'
 const guided = () => meta('profile') === 'guided'
 const riscv = () => meta('profile') === 'riscv'
 const firmware = () => meta('profile') === 'firmware'
+const recovery = () => meta('profile') === 'recovery'
 const axiSession = () => JSON.stringify([meta('workspace'),meta('generation'),meta('release')])
-const proofKey = () => firmware() ? 'veriforge.firmware.' + axiSession() :
+const proofKey = () => recovery() ? 'veriforge.recovery.' + axiSession() :
+  firmware() ? 'veriforge.firmware.' + axiSession() :
   riscv() ? 'veriforge.riscv.' + axiSession() : guided() ? 'veriforge.guided.' + axiSession() :
   axiLite() ? 'veriforge.axi_lite.' + axiSession() : 'veriforge.' + (arithmetic() ? 'arithmetic.' : 'fifo.') + JSON.stringify([meta('workspace'),meta('generation')])
-const preferenceKey = (key:string) => firmware() ? 'vf.firmware.1.' + meta('workspace') + '.' + key :
+const preferenceKey = (key:string) => recovery() ? 'vf.recovery.1.' + meta('workspace') + '.' + key :
+  firmware() ? 'vf.firmware.1.' + meta('workspace') + '.' + key :
   riscv() ? 'vf.riscv.1.' + meta('workspace') + '.' + key :
   guided() ? 'vf.guided.1.' + meta('workspace') + '.' + key :
   axiLite() ? 'vf.axi_lite.1.' + meta('release') + '.' + meta('workspace') + '.' + key :
@@ -97,6 +100,7 @@ export async function connect(signal: AbortSignal, code?: string) {
   const { tab_proof, ...s } = raw
   if (!s.workspace_id || s.workspace_id !== meta('workspace') || !s.generation || s.generation !== meta('generation') ||
       !s.release_id || s.release_id !== meta('release')) {
+    if (recovery()) throw new Error('Workspace or release changed. Reopen Controlled recovery from the Windows launcher.')
     throw new Error('Workspace or release changed. Reopen ' + (firmware() ? 'Firmware MMIO' : axiLite() ? 'AXI-Lite' : arithmetic() ? 'Arithmetic' : 'FIFO') + ' studies from the Windows launcher.')
   }
   if (s.state === 'ready') {
@@ -143,7 +147,8 @@ export class Client {
   async submit<T>(path: string, body: object, validate: (value: T) => void|Promise<void>, confirmation?: string,
                   recoverTimeout?: () => Promise<T>) {
     const hash = await sha256(new TextEncoder().encode(JSON.stringify(confirmation ? [path,body,confirmation] : [path,body])).buffer)
-    const keyName = firmware() ? 'vf.firmware.request.' + axiSession() + '.' + hash :
+    const keyName = recovery() ? 'vf.recovery.request.' + axiSession() + '.' + hash :
+      firmware() ? 'vf.firmware.request.' + axiSession() + '.' + hash :
       riscv() ? 'vf.riscv.request.' + axiSession() + '.' + hash :
       guided() ? 'vf.guided.request.' + axiSession() + '.' + hash :
       axiLite() ? 'vf.axi_lite.request.' + axiSession() + '.' + hash :

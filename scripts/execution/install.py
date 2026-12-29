@@ -1,7 +1,7 @@
 """Pin the runtime images separately. Installation never changes a workspace."""
 import json
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, PROFILES
 from daily.support import ROOT, Hold, cli, digest, files, image_id, read, require, save
 
 BROKER = "valkey/valkey:8.1.4-alpine"
@@ -58,7 +58,7 @@ def publish(context, release, online, profile=FIFO):
     if profile in (RISCV, FIRMWARE):
         release["profile"] = profile.slug
         release["versions"] = producer.inspect_install(release["image"], image_id(simulator), source)
-    if profile in (ARITHMETIC, AXI_LITE, GUIDED):
+    if profile in (ARITHMETIC, AXI_LITE, GUIDED, RECOVERY):
         release["profile"] = profile.slug
         # Verify imports and hashed inputs in both environments before switching
         # the installation pointer. No credentials, ports or workspace mounts.
@@ -70,6 +70,11 @@ def publish(context, release, online, profile=FIFO):
             f"from veriforge.api import {profile.slug}_workbench; "
             f"from veriforge.core import {profile.slug}_runtime, {profile.slug}_evidence; "
             f"[p.preview(x) for x in p.{plans}()]; ")
+        if profile == RECOVERY:
+            common = ""
+            app_check = ("from veriforge.api import recovery_workbench; "
+                         "from veriforge.core import recovery_store, recovery_runtime, fifo_evidence; "
+                         "fifo_evidence.preset('fifo_reset_bug'); ")
         if profile == GUIDED:
             common = ""
             app_check = ("from veriforge.api import guided_workbench; "

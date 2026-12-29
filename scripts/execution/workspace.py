@@ -8,7 +8,7 @@ import shutil
 from daily.backup import _census, _CONNECTION, _verified_dump
 from daily.support import HOME, ROOT, digest, docker, engine, exclusive, files, local_path, read, require, save
 from daily.workspace import reconcile_services
-from .profile import FIFO, GUIDED, RISCV, FIRMWARE, MARKERS, PROFILES, for_action
+from .profile import FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, MARKERS, PROFILES, for_action
 from .runtime import StudyRuntime, ROLES
 
 DEFAULT = FIFO.default
@@ -44,6 +44,9 @@ def snapshot_info(path, profile=FIFO):
     saved = read(header)
     require(pointer["sha256"] == digest(header.read_bytes()) and saved["snapshot"] == path.name
             and saved["artifacts"] == files(local_path(path / "artifacts")), "Backup was modified.")
+    if profile == RECOVERY:
+        from .recovery_custody import verify_backup
+        verify_backup(path, saved)
     return saved, _verified_dump(path, saved)
 
 
@@ -77,11 +80,15 @@ def snapshot(ws):
         shutil.copytree(ws.artifacts, path / "artifacts", symlinks=True)
         require(files(ws.artifacts) == inventory == files(path / "artifacts")
                 and _census(ws, fifo_studies=True) == census, "Evidence changed during backup.")
+        custody = {}
+        if ws.profile == RECOVERY:
+            from .recovery_custody import backup
+            custody = backup(ws, path)
         save(path / "manifest.json", dict(id=ws.owner, cluster=ws.state["cluster"], snapshot=path.name,
              dump_bytes=len(raw), dump_sha256=digest(raw), release=ws.release, census=census, artifacts=inventory,
              **({"source_workspace": ws.sql(f"SELECT workspace_id FROM {ws.profile.slug}_slot WHERE id=1 AND version=1")}
                 if ws.profile in (RISCV, FIRMWARE) else {}),
-             **({"mode": ws.state["mode"]} if ws.profile == GUIDED else {})))
+             **({"mode": ws.state["mode"]} if ws.profile == GUIDED else {}), **custody))
         save(ws.profile.storage / "BackupRegistry" / (path.name + ".json"),
              {"sha256": digest((path / "manifest.json").read_bytes())})
         snapshot_info(path, ws.profile)
@@ -106,7 +113,13 @@ def create(root, engine_id, source=None, profile=FIFO, *, rehearsal=False):
                           compute=False, release=release, snapshot=str(source) if source else None,
                           **({"mode": saved["mode"] if saved else ("rehearsal" if rehearsal else "live")}
                              if profile == GUIDED else {})), profile)
+    if profile == RECOVERY:
+        ws.state.update(mode=saved["mode"] if saved else ("drill" if rehearsal else "control"),
+                        source_workspace=saved["source_workspace"] if saved else key)
     root.mkdir(parents=True, exist_ok=False)
+    if profile == RECOVERY:
+        from .recovery_custody import prepare
+        prepare(ws, source, saved)
     ws.control.mkdir(parents=True)
     shutil.copytree(profile.policy, ws.policy)
     if saved:
@@ -143,6 +156,10 @@ def setup(ws):
                 ws.client("migrate")
         require(ws.sql("SELECT version_num FROM alembic_version") == "15edarepairjobs", "Schema needs review.")
         if not state["snapshot"]:
+            if ws.profile == RECOVERY and ws.sql("SELECT to_regclass('public.recovery_cases') IS NULL") == "t":
+                require(state["mode"] in ("drill", "control"), "Unknown recovery mode.")
+                ws.sql(f"SET vf.recovery_workspace = '{ws.owner}'; SET vf.recovery_mode = '{state['mode']}';\n"
+                       + (ws.policy / "schema-v1.sql").read_text(encoding="utf-8"))
             if ws.profile == GUIDED and ws.sql("SELECT to_regclass('public.guided_slot') IS NULL") == "t":
                 ws.sql(f"SET vf.guided_mode = '{state['mode']}';\n"
                        + (ws.policy / "schema-v1.sql").read_text(encoding="utf-8"))
@@ -164,6 +181,9 @@ def setup(ws):
                         if state["snapshot"] else ws.owner)
             require(ws.sql(f"SELECT workspace_id FROM {ws.profile.slug}_slot WHERE id=1 AND version=1") == expected,
                     "Study workspace or schema version mismatch.")
+        if ws.profile == RECOVERY:
+            from .recovery_custody import verify_identity
+            verify_identity(ws)
         census = _census(ws, fifo_studies=True)
         if state["snapshot"]:
             saved, _ = snapshot_info(Path(state["snapshot"]), ws.profile)
@@ -177,6 +197,9 @@ def setup(ws):
 def run(args):
     profile = for_action(args.action)
     action = args.action.removeprefix(profile.slug + "-")
+    if profile == RECOVERY:
+        from .recovery import perform
+        return perform(args, action)
     if action == "install":
         from daily.install import install
         return install(args.online, execution=True, profile=profile)
