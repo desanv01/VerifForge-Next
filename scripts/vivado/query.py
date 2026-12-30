@@ -108,14 +108,63 @@ def _plain(path: Path):
     return meta
 
 
+def _container_without_network():
+    """Check the current AppContainer token. The external owner also verifies
+    firewall policy and absence of a loopback exemption before issuing a grant.
+    """
+    class Cap(C.Structure):
+        _fields_ = [("sid", C.c_void_p), ("attributes", W.DWORD)]
+
+    class Caps(C.Structure):
+        _fields_ = [("count", W.DWORD), ("values", Cap * 64)]
+
+    api = C.WinDLL("advapi32", use_last_error=True)
+    token = W.HANDLE()
+    _require(api.OpenProcessToken(C.c_void_p(-1), 8, C.byref(token)), "token_query")
+    try:
+        length = W.DWORD()
+        isolated = W.DWORD()
+        _require(api.GetTokenInformation(token, 29, C.byref(isolated), C.sizeof(isolated),
+                                         C.byref(length)) and isolated.value == 1, "not_isolated")
+        data = C.create_string_buffer(16384)
+        _require(api.GetTokenInformation(token, 30, data, len(data), C.byref(length)), "capability_query")
+        caps = Caps.from_buffer(data)
+        _require(caps.count <= 64, "capability_count")
+        for index in range(caps.count):
+            out = W.LPWSTR()
+            _require(api.ConvertSidToStringSidW(C.c_void_p(caps.values[index].sid), C.byref(out)),
+                     "capability_sid")
+            try:
+                _require(out.value not in ("S-1-15-3-1", "S-1-15-3-2", "S-1-15-3-3"),
+                         "network_capability")
+            finally:
+                C.windll.kernel32.LocalFree(C.cast(out, C.c_void_p))
+    finally:
+        C.windll.kernel32.CloseHandle(token)
+
+
+def _storage(base):
+    # A transient AppContainer's redirected profile is unsafe for batch paths
+    # and cannot retain a one-shot claim. Use only the installed owner's fixed
+    # private, ignored storage. Never interpolate a user path or shell input.
+    if (base.parent.name == "AC" and re.fullmatch(
+            r"#!sandbox\.\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}", base.name, re.I)):
+        _container_without_network()
+        location = Path(__file__).absolute()
+        _plain(location)
+        base = location.parents[2] / ".coordination"
+        _require(base.is_dir(), "missing_private_storage")
+    _require(base.is_absolute() and base.drive.upper() == "C:" and
+             re.fullmatch(r"[A-Za-z0-9_ .:\\-]+", str(base)), "unsupported_profile")
+    _plain(base)
+    return base
+
+
 def _private_claim(grant_id):
     """Use the Windows known folder, never inherited environment paths."""
     buf = C.create_unicode_buffer(260)
     _require(C.windll.shell32.SHGetFolderPathW(None, 28, None, 0, buf) == 0, "local_profile")
-    base = Path(buf.value)
-    _require(base.is_absolute() and base.drive.upper() == "C:" and
-             re.fullmatch(r"[A-Za-z0-9_ .:\\-]+", str(base)), "unsupported_profile")
-    _plain(base)
+    base = _storage(Path(buf.value))
     for component in ("VerifForgeNext", "Q1"):
         base /= component
         base.mkdir(exist_ok=True)

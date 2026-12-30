@@ -100,6 +100,7 @@ def test_inert_owned_tree(tmp_path, monkeypatch, case):
     # determine when it is safe to finish. Never invoke a shell or vendor.
     body = {
         "timeout": "import time;time.sleep(15)",
+        "duplicate": "import time;time.sleep(4)",
         "overflow": "import time;print('x'*4096,flush=True);time.sleep(.25)",
         "withdrawal": "open('unexpected','w').close()",
         "revoke_live": "import time;open('ready','w').close();time.sleep(15)",
@@ -175,3 +176,33 @@ def test_inert_owned_tree(tmp_path, monkeypatch, case):
         assert result["stdout"]["size"] + result["stderr"]["size"] <= 1024
     if case in ("complete", "timeout"):
         assert len(cleanup["observed_member_pids"]) >= 2
+
+
+def test_redirected_profile_never_bypasses_container_check(monkeypatch):
+    profile = Path("AC") / ("#!sandbox.{" + str(uuid4()) + "}")
+    def refuse():
+        raise query._Stop("not_isolated")
+    monkeypatch.setattr(query, "_container_without_network", refuse)
+    with pytest.raises(query._Stop, match="not_isolated"):
+        query._storage(profile)
+    with pytest.raises(query._Stop, match="unsupported_profile"):
+        query._storage(profile.with_name("#!sandbox.invalid"))
+
+
+@windows
+def test_fixed_storage_for_isolated_profile(monkeypatch, tmp_path):
+    profile = tmp_path / "AC" / ("#!sandbox.{" + str(uuid4()) + "}")
+    checked = []
+    monkeypatch.setattr(query, "_container_without_network", lambda: checked.append(True))
+    owner = tmp_path / "scripts" / "vivado" / "query.py"
+    owner.parent.mkdir(parents=True)
+    owner.write_text("inert")
+    monkeypatch.setattr(query, "__file__", str(owner))
+    folder = tmp_path / ".coordination"
+    folder.mkdir()
+    if "!" not in str(tmp_path):
+        assert query._storage(profile) == folder
+    else:
+        with pytest.raises(query._Stop, match="unsupported_profile"):
+            query._storage(profile)
+    assert checked == [True]
