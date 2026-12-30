@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+from uuid import uuid4
 
 from . import fifo_execution, fifo_runtime
 from .database import make_engine, session_factory
@@ -105,13 +106,28 @@ class Dispatch:
             return job, ticket, self
 
 
+def _publish_health(record):
+    stage = HEALTH.with_name(f"{HEALTH.name}.{record['generation']}.{uuid4().hex}.pending")
+    stream = stage.open("x")
+    try:
+        with stream:
+            json.dump(record, stream)
+        stage.replace(HEALTH)
+    except BaseException:
+        stage.unlink(missing_ok=True)
+        raise
+
+
 def _poll(dispatch, worker, stop):
     from .vivado_transport import ping
-    stage = HEALTH.with_suffix(".pending")
+    from .vivado_worker import expire_queued
+
     while not stop.is_set():
         try:
             if current() != dispatch.launch:
                 return
+            with dispatch.sessions.begin() as db:
+                expire_queued(db, dispatch.launch)
             connection = dispatch.queue.connection
             registered = bool(connection.ping() and connection.exists(worker.key))
             simulator = ping()
@@ -120,9 +136,7 @@ def _poll(dispatch, worker, stop):
             record = dict(timestamp=time.time(), generation=dispatch.launch["generation"],
                           release=fifo_execution.release_id(), worker=registered, queue=registered,
                           simulator=simulator, export=registered)
-            with stage.open("x") as stream:
-                json.dump(record, stream)
-            stage.replace(HEALTH)
+            _publish_health(record)
         except Exception as error:
             print("Rehearsal dispatch held:", type(error).__name__, flush=True)
         stop.wait(1)

@@ -2,7 +2,7 @@
 ARG BASE
 FROM ${BASE}
 WORKDIR /app
-ENV PATH="/opt/app-venv/bin:${PATH}" PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV CCACHE_DISABLE=1 PATH="/opt/app-venv/bin:${PATH}" PYTHONPATH=/app/src PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY src/veriforge/__init__.py src/veriforge/
 COPY src/veriforge/contracts src/veriforge/contracts
 COPY src/veriforge/rtl src/veriforge/rtl

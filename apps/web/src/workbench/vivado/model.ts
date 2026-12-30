@@ -52,7 +52,7 @@ export type Study = {
 }
 export type Discovery = {
   launcher?:boolean; executable?:boolean; package?:boolean
-  query?:'not_run'|'verified'; history?:'summary_only'|'verified_local'
+  query?:'not_run'|'verified'; history?:'summary_only'|'local_summary'
 }
 export type Snapshot = {
   workspace_id:string;writable:boolean;ready:boolean;blocked:string[];studies:Study[];project:Project;discovery?:Discovery

@@ -10,7 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from sqlalchemy import text
 
-from veriforge.core import service, vivado_store as store
+from veriforge.core import fifo_runtime, service, vivado_store as store
 from veriforge.vivado.authority import project
 
 
@@ -143,9 +143,13 @@ def router(sessions, access):
                     or not access.authenticated(request)
                     or request.headers.getlist("x-csrf-token") != [access.proofs[2]]):
                 raise HTTPException(403)
+            if fifo_runtime.CONTROL.with_name("drain").exists():
+                raise service.Conflict("Controller inspection underway.")
 
-        permitted()
         with sessions.begin() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SELECT pg_advisory_xact_lock_shared(50505)"))
+            permitted()
             ident = store.mutate(db, launch, study_id, action, data, ready)
             root = store.study(db, launch["source_workspace"])
             result = store.describe(db, root, ident)

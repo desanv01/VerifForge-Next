@@ -45,6 +45,17 @@ def _bound(db, launch, ticket, *, claimed=False):
     return row
 
 
+def expire_queued(db, launch):
+    """A reservation does not restart the queue deadline or permit a second send."""
+    root = _locked(db, launch)
+    expired = store.rows(db, """SELECT id FROM vivado_attempts
+                               WHERE study_id=:study AND generation=:generation AND status='queued'
+                               AND created_at <= clock_timestamp()-interval '120 seconds' FOR UPDATE""",
+                         study=root["id"], generation=launch["generation"])
+    for row in expired:
+        store.finish(db, row["id"], "held")
+
+
 def reserve(db, launch):
     _locked(db, launch)
     pending = store.rows(db, """SELECT id,created_at > clock_timestamp()-interval '120 seconds' AS fresh
@@ -80,8 +91,8 @@ def _observe(sessions, launch, ticket, stop, interrupted):
             with sessions.begin() as db:
                 row = _bound(db, launch, ticket, claimed=True)
                 if row["status"] == "cancelling":
+                    # Retain the lease until the simulator acknowledges settlement.
                     interrupted.set()
-                    return
                 db.execute(text("UPDATE vivado_attempts SET heartbeat_at=clock_timestamp() WHERE id=:id"),
                            dict(id=row["id"]))
         except Exception:

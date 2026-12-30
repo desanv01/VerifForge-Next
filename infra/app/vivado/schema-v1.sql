@@ -98,7 +98,9 @@ BEGIN
             OR current_user='vf_worker' AND NOT (
                 OLD.status='queued' AND NEW.status IN ('queued','running','held')
                 OR OLD.status='running' AND NEW.status IN ('running','completed','held')
-                OR OLD.status='cancelling' AND NEW.status IN ('cancelled','held')) THEN
+                OR OLD.status='cancelling' AND NEW.status IN ('cancelled','held')
+                OR OLD.status='cancelling' AND NEW.status='cancelling'
+                    AND (to_jsonb(OLD)-'heartbeat_at')=(to_jsonb(NEW)-'heartbeat_at')) THEN
             RAISE EXCEPTION 'Invalid rehearsal transition';
         END IF;
     ELSIF TG_TABLE_NAME='vivado_events' THEN

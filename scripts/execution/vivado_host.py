@@ -26,7 +26,7 @@ def _file(path):
     return path.is_file() and not path.is_symlink() and not path.is_junction()
 
 
-def _verified_review():
+def _local_review():
     """A locally pinned summary is display-only. No private file lookup or native capability."""
     folder = VIVADO.storage / "Reviews"
     try:
@@ -52,7 +52,7 @@ def discovery():
     return dict(launcher=_file(TOOL / "bin/vivado.bat"),
                 executable=_file(TOOL / "bin/unwrapped/win64.o/vivado.exe"),
                 package=_file(TOOL / "data/parts/xilinx/artix7/public/bsdl/xc7a200t_sbg484.bsd"),
-                history="verified_local" if _verified_review() else "summary_only", query="not_run")
+                history="local_summary" if _local_review() else "summary_only", query="not_run")
 
 
 def verify_identity(ws):

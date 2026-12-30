@@ -52,6 +52,10 @@ class StudyRuntime(Runtime):
         self.artifacts = self.root / "artifacts"
 
     def verify_install(self, compute=False):
+        if self.profile == VIVADO and compute:
+            from .recovery_decisions import controller_inputs
+            require(controller_inputs() == self.release.get("controller"),
+                    "Install the matching Vivado controller before enabling a rehearsal.")
         for key in ("image", "pg") + (("scheduler", "simulator") if compute else ()):
             require(image_id(self.release[key]) == self.release[key], f"Restore the pinned {key} image.")
         require(digest((ROOT / "compose.daily.yaml").read_bytes()) == self.release["compose"]

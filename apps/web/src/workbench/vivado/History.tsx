@@ -11,18 +11,18 @@ const pins = [
 
 const presence = (flag?:boolean) => flag === true ? 'Present' : flag === false ? 'Not detected':'Unverified'
 export function History({discovery:d={}}:{discovery?:Discovery}) {
-  const local = d.history === 'verified_local'
+  const local = d.history === 'local_summary'
   const queried = d.query === 'verified'
   return <article className="vv-sheet">
     <div className="iv-row"><h2>Exercise3 · Nexys Video</h2>
       <strong className="iv-badge iv-bad"><Icon name="warn"/> Historical audit only</strong></div>
     <dl className="vv-summary">
-      <div><dt>Import</dt><dd>{local ? 'Verified history':'Audit identities'}</dd></div>
+      <div><dt>Import</dt><dd>{local ? 'Review summary':'Audit identities'}</dd></div>
       <div><dt>Execute</dt><dd>Blocked</dd></div>
       <div><dt>Repair</dt><dd>Unevaluated</dd></div>
     </dl>
     <strong className={local ? 'iv-ok':''}>{local ?
-      'Local historical bytes verified · 6 synthesis / 10 routed reports' : 'Historical summaries · Local bytes unverified'}</strong>
+      'Local review summary · 6 synthesis / 10 routed reports' : 'Historical summaries · Local bytes unverified'}</strong>
     <div className="vv-warning">
       <h3>Live Vivado unavailable</h3>
       <p>Current source approval and independent requirements are still needed for a new comparison.
@@ -31,7 +31,7 @@ export function History({discovery:d={}}:{discovery?:Discovery}) {
     <Facts rows={[
       ['Device','Artix-7 · xc7a200tsbg484-1'],['Top','exercise3_nexys_video_top'],
       ['Clock','sys_clk_pin · 10.000 ns'],['Board revision','Unknown'],
-      ['Custody',local ? 'Verified local history · Private files excluded':'Summary only'],
+      ['Custody',local ? 'Summary only · Raw files not rechecked':'Summary only'],
     ]}/>
     <h3>Readiness for a licensed study</h3>
     <Facts rows={[
