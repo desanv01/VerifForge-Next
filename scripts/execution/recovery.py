@@ -235,7 +235,7 @@ def _run(ws, op):
     return dict(state=result["state"], expires_at=result["expires_at"], case_id=result["id"])
 
 
-_REVIEWED_READER = "1897716d24a932e8d9da90589d5ac7c798690c8e8eed107184c8607dda55b1bb"
+_REVIEWED_READER = "6937ac2dc29f727427c177d90ba20e6d93800be915ac81e000ad4375ce742e82"
 
 
 def _reader_matches(actual):

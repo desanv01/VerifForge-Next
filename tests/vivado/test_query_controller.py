@@ -168,6 +168,10 @@ def test_inert_owned_tree(tmp_path, monkeypatch, case):
                 query._execute(tmp_path, work, current, result, exe_identity=pinned)
             if case == "nonzero":
                 assert result["exit_code"] == 0 and result["executable"]["exit_code"] == 7
+    if case == "wrong_path":
+        denied = result["unapproved_child"]
+        assert denied["name"] == child.name
+        assert len(denied["path_sha256"]) == 64 and "image" not in denied
     cleanup = result["cleanup"]
     assert cleanup["job_assignment_completed"] and not cleanup["errors"]
     assert cleanup["final_member_pids"] == [] and not (work / "unexpected").exists()
@@ -206,3 +210,18 @@ def test_fixed_storage_for_isolated_profile(monkeypatch, tmp_path):
         with pytest.raises(query._Stop, match="unsupported_profile"):
             query._storage(profile)
     assert checked == [True]
+
+
+def test_early_child_denial_retains_diagnostic(monkeypatch, tmp_path):
+    def rejected(*args):
+        error = query._Stop("descendant_path")
+        error.rejected_image = {"name": "fixture.exe", "path_sha256": "1" * 64}
+        error.cleanup_receipt = {"final_member_pids": []}
+        raise error
+
+    monkeypatch.setattr(query, "_Tree", rejected)
+    receipt = {}
+    with pytest.raises(query._Stop, match="descendant_path"):
+        query._execute(tmp_path, tmp_path, lambda: None, receipt, exe_identity=None)
+    assert receipt["unapproved_child"]["name"] == "fixture.exe"
+    assert receipt["cleanup"]["final_member_pids"] == []

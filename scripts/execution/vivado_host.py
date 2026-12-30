@@ -48,11 +48,31 @@ def _local_review():
         return False
 
 
+def _query_status():
+    """A denial-only local summary never grants a capability or qualifies a tool."""
+    folder = VIVADO.storage / "Reviews"
+    record, pin = folder / "query.json", folder / "query.sha256"
+    try:
+        if not record.exists() and not pin.exists():
+            return "unverified"
+        if (_file(record) and _file(pin) and pin.stat().st_size == 64
+                and record.stat().st_size <= 1024 and not folder.is_symlink() and not folder.is_junction()):
+            raw = record.read_bytes()
+            data = json.loads(raw)
+            if (digest(raw) == pin.read_text("ascii") and set(data) == {"outcome", "reason", "receipt"}
+                    and data["outcome"] == "held" and data["reason"] == "descendant_path"
+                    and re.fullmatch("[0-9a-f]{64}", data["receipt"])):
+                return "held_image"
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return "unverified"
+
+
 def discovery():
     return dict(launcher=_file(TOOL / "bin/vivado.bat"),
                 executable=_file(TOOL / "bin/unwrapped/win64.o/vivado.exe"),
                 package=_file(TOOL / "data/parts/xilinx/artix7/public/bsdl/xc7a200t_sbg484.bsd"),
-                history="local_summary" if _local_review() else "summary_only", query="not_run")
+                history="local_summary" if _local_review() else "summary_only", query=_query_status())
 
 
 def verify_identity(ws):

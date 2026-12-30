@@ -334,6 +334,7 @@ class _Tree(win.OwnedProcess):
         self.exe_identity = exe_identity
         self.exe_handle = None
         self.exe_record = None
+        self.rejected_image = None
         self.timer = None
         self.expired = False
         self.watchdog_failed = False
@@ -358,7 +359,15 @@ class _Tree(win.OwnedProcess):
             # and obtains creation time and QueryFullProcessImageNameW.
             handle, record = self.api.capture_member(self.job, pid)
             self.extra_handles.append(handle)  # OwnedProcess closes even on error.
-            _require(Path(record["image"]) == _EXE, "descendant_path")
+            if Path(record["image"]) != _EXE:
+                # Evidence only. A future owner must independently identify and
+                # review the helper. Never follow or execute a discovered path.
+                image = Path(record["image"])
+                self.rejected_image = dict(pid=pid, created=record["creation_identity"][1],
+                                           name=image.name, path_sha256=_digest(str(image).encode()))
+                denied = _Stop("descendant_path")
+                denied.rejected_image = self.rejected_image
+                raise denied
             _require(os.path.samestat(self.exe_identity, _plain(_EXE)), "descendant_replaced")
             _require(record["creation_identity"][0] == pid
                      and record["creation_identity"][1] >= self.creation_identity[1]
@@ -459,6 +468,8 @@ def _execute(claim, work, current, receipt, *, exe_identity):
         process = _Tree(work, admitted, exe_identity)
     except BaseException as exc:
         receipt["cleanup"] = getattr(exc, "cleanup_receipt", None)
+        if getattr(exc, "rejected_image", None) is not None:
+            receipt["unapproved_child"] = exc.rejected_image
         raise
     pipes = None
     try:
@@ -480,6 +491,8 @@ def _execute(claim, work, current, receipt, *, exe_identity):
             if not busy:
                 time.sleep(.01)
     finally:
+        if process.rejected_image is not None:
+            receipt["unapproved_child"] = process.rejected_image
         receipt["elapsed_seconds"] = time.monotonic() - process.start
         end = time.monotonic() + _CLEANUP_SECONDS
         try:

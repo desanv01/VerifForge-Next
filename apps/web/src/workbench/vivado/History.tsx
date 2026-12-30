@@ -12,7 +12,9 @@ const pins = [
 const presence = (flag?:boolean) => flag === true ? 'Present' : flag === false ? 'Not detected':'Unverified'
 export function History({discovery:d={}}:{discovery?:Discovery}) {
   const local = d.history === 'local_summary'
-  const queried = d.query === 'verified'
+  const query = d.query === 'held_image'
+    ? 'Held · A child process did not match the approved executable. Review the local receipt before any new request.'
+    : d.query === 'verified' ? 'Verified on this host' : 'Not verified. Discovery requires separate Q1 approval.'
   return <article className="vv-sheet">
     <div className="iv-row"><h2>Exercise3 · Nexys Video</h2>
       <strong className="iv-badge iv-bad"><Icon name="warn"/> Historical audit only</strong></div>
@@ -38,7 +40,7 @@ export function History({discovery:d={}}:{discovery?:Discovery}) {
       ['Source review','Approve the exact original and common constraints for the new study.'],
       ['Requirements','Obtain independent approval for function, pins, I/O delays, reset, crossings and test vectors.'],
       ['Launcher',presence(d.launcher)],['Executable',presence(d.executable)],['Device package',presence(d.package)],
-      ['Device query',queried ? 'Verified on this host' : 'Not verified. Discovery requires separate Q1 approval.'],
+      ['Device query',query],
       ['License','Entitlement for synthesis and routing remains unverified.'],
       ['Host and queue','Native controller, capacity, exclusive ownership and checker readiness remain unverified.'],
       ['Execution','Original (O1) and candidate (K1) need separate permission and confirmation at each launch.'],
@@ -51,7 +53,7 @@ export function History({discovery:d={}}:{discovery?:Discovery}) {
     <details><summary>Earlier timing and coverage</summary>
       <p>The 1 November route audit lists ten report identities. Reported internal slack was
         +7.074 ns setup and +0.216 ns hold. These values apply only to that historical run.</p>
-      <p>Twelve inputs and six outputs lacked delays. The twenty TIMING-18 findings are a separate count.
+      <p>Twelve inputs and six outputs lacked delays. The twenty TIMING-18 findings include LED 0 and LED 7 as well as the six timed outputs and twelve inputs.
         External timing and functional behavior remain unverified.</p>
     </details>
   </article>

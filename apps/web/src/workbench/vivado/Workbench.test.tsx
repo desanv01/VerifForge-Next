@@ -165,3 +165,10 @@ it('links synthetic findings to their source and rejects a mixed-phase report',(
   r.stages['S-O'].phase = 'routed'
   expect(() => checkReport(r)).toThrow()
 })
+
+it('distinguishes a held host query from a verified tool or a new grant',() => {
+  render(<History discovery={{query:'held_image'}}/>)
+  expect(screen.getByText(/child process did not match/)).toBeVisible()
+  expect(screen.queryByText('Verified on this host')).not.toBeInTheDocument()
+  expect(screen.getByText('Blocked')).toBeVisible()
+})
