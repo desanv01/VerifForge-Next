@@ -235,13 +235,15 @@ def _run(ws, op):
     return dict(state=result["state"], expires_at=result["expires_at"], case_id=result["id"])
 
 
-_REVIEWED_READER = "1d8044b4552e0699b45f5cad775cb75f4b12cda60ea7785379f8fc89b9671a30"
+_REVIEWED_READER = "1897716d24a932e8d9da90589d5ac7c798690c8e8eed107184c8607dda55b1bb"
 
 
 def _reader_matches(actual):
     # The sole normalized field is the reader's own pin. Every other byte and
     # the complete path set are bound, including this verifier and its callers.
-    source = local_path(Path(__file__)).read_bytes().replace(b"\r\n", b"\n")
+    # controller_inputs has already checked the local paths on the operational host.
+    # Only read this module here, never a manifest-supplied path.
+    source = Path(__file__).resolve(strict=True).read_bytes().replace(b"\r\n", b"\n")
     path = "scripts/execution/recovery.py"
     if (actual.get(path) != digest(source) or source.count(_REVIEWED_READER.encode()) != 1):
         return False
