@@ -95,6 +95,19 @@ def _canonical_check(expression):
     return _ENUM_ARRAY.sub(normalize, expression)
 
 
+def _canonical_recovery_index(definition):
+    # PG16 pg_dump expands this one varchar[] cast to four element casts.
+    # Pin the complete definition, including uniqueness, keys and literal order.
+    prefix = ("CREATE UNIQUE INDEX recovery_one_publication ON public.run_events "
+              "USING btree (campaign_id, kind) WHERE ((kind)::text = ANY (")
+    values = ("fifo.published", "attempt.interrupted", "fifo.admitted", "fifo.export.requested")
+    literals = [f"'{value}'::character varying" for value in values]
+    elements = ", ".join(f"({literal})::text" for literal in literals)
+    if definition == prefix + "ARRAY[" + elements + "]))":
+        return prefix + "(ARRAY[" + ", ".join(literals) + "])::text[]))"
+    return definition
+
+
 def _census(ws, *, fifo_studies=False):
     sql = _CENSUS
     tables = _TABLES
@@ -126,6 +139,8 @@ def _census(ws, *, fifo_studies=False):
     for item in definitions:
         if item[0] == "constraint" and item[4].startswith("CHECK ("):
             item[4] = _canonical_check(item[4])
+        elif fifo_studies and family == "recovery" and item[0] == "index":
+            item[1] = _canonical_recovery_index(item[1])
     census["schema_sha256"] = fingerprint()
     require(census["sealed"] is True and set(census["tables"]) == set(tables),
             "Unsettled writer or invalid schema. Check workspace recovery.")
