@@ -1,0 +1,91 @@
+.vf-workbench.vv { --vv-pad:clamp(16px,1.8vw,28px); overflow-wrap:anywhere; }
+.vv > header { background:var(--panel); padding:10px var(--vv-pad); border-bottom:1px solid var(--line); }
+.vv .vf-actions span { display:inline-flex; align-items:center; gap:6px; }
+.vv main { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; max-width:1540px; margin:auto; padding:var(--vv-pad); }
+.vv main:focus { outline:none; }
+.vv .iv :is(.iv-row,.iv-actions,.vv-sheet,.vf-actions) > * { min-width:0; }
+.vv .iv .vv-message:not(:has(> :only-child)) { color:var(--accent); }
+.vv .iv .vv-message:has(> .iv-sr:only-child) { margin-block:-9px; }
+.vv-grid { display:grid; grid-template-columns:clamp(222px,20vw,284px) minmax(0,1fr); gap:var(--vv-pad); align-items:start; }
+.vv :is(.vv-projects,.vv-history) { display:grid; gap:8px; }
+.vv .iv :is(.vv-projects,.vv-history) button { display:grid; gap:4px; text-align:left; justify-content:stretch;
+  font-weight:450; padding:14px; border-color:transparent; background:transparent; }
+.vv .iv .vv-projects strong { font-size:17px; }
+.vv .iv :is(.vv-projects,.vv-history) :is(span,code) { color:var(--muted); }
+.vv .iv :is(.vv-projects,.vv-history) button[aria-pressed=true] { border-color:var(--accent); background:var(--panel); }
+.vv .iv :is(.vv-projects,.vv-history) button:hover { background:var(--tint); }
+.vv .iv .vv-history h2 { margin:20px 14px 2px; font-size:16px; }
+.vv .iv .vv-history button { padding:9px 14px; }
+.vv .vv-grid article { min-width:0; border-radius:9px; background:var(--panel); border:1px solid var(--line); container-type:inline-size; }
+.vv-sheet { padding:var(--vv-pad); display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
+.vv-sheet p { max-width:86ch; }
+.vv .iv .vv-warning { padding:14px 18px; background:var(--hot-bg); border-left:3px solid var(--hot); }
+.vv .iv .vv-warning :is(h3,strong) { color:var(--hot); }
+.vv .iv .vv-warning p { margin-top:4px; color:var(--ink); }
+.vv-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.vv-summary > div { border-left:2px solid var(--line); padding-left:14px; }
+.vv-summary dt { font-size:13px; color:var(--muted); }
+.vv-summary dd { font-size:17px; font-weight:650; }
+.vv .iv .vv-control { display:grid; gap:14px; background:var(--canvas); padding:16px; border-radius:6px; }
+.vv .vv-review { display:flex; gap:14px; flex-wrap:wrap; align-items:end; }
+.vv .vv-review label { display:grid; gap:6px; max-width:100%; }
+.vv .vv-review label:nth-child(2) { flex:1 1 245px; min-width:0; }
+.vv .vv-review textarea { color:var(--ink); background:var(--panel); font:inherit; width:100%; padding:8px; resize:vertical; border:1px solid var(--line); border-radius:6px; }
+.vv .iv .vv-control p { white-space:pre-wrap; }
+.vv .vv-tabs { display:flex; flex-wrap:wrap; gap:0 16px; padding-inline:var(--vv-pad); border-bottom:1px solid var(--line);
+  position:sticky; top:0; z-index:2; background:var(--panel); }
+.vv .iv .vv-tabs button { background:transparent; color:var(--muted); padding:9px 2px;
+  border:none; border-bottom:3px solid transparent; border-radius:0; }
+.vv .iv .vv-tabs button:is([aria-current],:hover) { color:var(--accent); border-color:currentColor; }
+.vv .vv-study :focus-visible { scroll-margin-top:120px; }
+.vv .vv-file { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 18px; border-top:1px solid var(--line);
+  padding-top:12px; align-items:center; }
+.vv .vv-file > div:first-child { flex:1 1 320px; }
+.vv .vv-file .fx-download { max-width:100%; }
+.vv .vv-file code { color:var(--muted); }
+.vv .vv-events { list-style:none; padding:0; margin:0; }
+.vv .vv-events li { display:flex; flex-wrap:wrap; gap:8px 14px; padding-block:10px; border-top:1px solid var(--line); }
+.vv .vv-events time { margin-left:auto; color:var(--muted); }
+.vv .vv-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }
+.vv .vv-pair section { display:grid; justify-items:start; align-content:start; gap:6px; }
+.vv .iv .vv-pair button { display:block; }
+.vv .iv .vv-pair pre { width:100%; margin-top:4px; }
+.vv .iv .vv-pair > section { min-width:0; grid-template-columns:minmax(0,1fr); }
+.vv .vv-slack { display:grid; grid-template-columns:64px minmax(64px,1fr); align-items:center; gap:10px; }
+.vv .vv-slack span { position:relative; height:16px; background:var(--canvas); }
+.vv .vv-slack span::after { content:""; position:absolute; left:50%; height:100%; border-left:1px solid var(--muted); }
+.vv .vv-slack i { position:absolute; height:8px; top:4px; background:currentColor; }
+.vv .iv .vv-wave :is(th,td) { text-align:center; }
+.vv .iv .vv-wave td { padding:6px 0; }
+.vv .vv-wave span { display:block; min-width:34px; border-block:2px solid transparent; }
+.vv .vv-wave span[data-bit="1"] { border-top-color:var(--accent); }
+.vv .vv-wave span[data-bit="0"] { border-bottom-color:var(--accent); }
+.vv .iv .vv-wave .iv-bad { background:var(--hot-bg); font-weight:700; }
+.vv :where(button,textarea,summary,[tabindex="0"]):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+@container (max-width:600px) {
+  .vv .iv .iv-table th:first-child { position:static; }
+  .vv .vv-pair,.vv .iv .iv-facts > div { grid-template-columns:minmax(0,1fr); gap:6px; }
+  .vv .vv-summary { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .vv .vv-summary > div { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px; }
+  .vv .vv-summary dd { font-size:15px; }
+  .vv .iv .vv-tabs { gap:0 12px; }
+}
+@media (max-width:900px) {
+  .vv .vv-grid { grid-template-columns:minmax(0,1fr); }
+  .vv .vv-grid aside { min-width:0; }
+  .vv .vv-projects { grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr)); }
+  .vv .vv-history { display:flex; overflow:auto; align-items:center; margin-top:10px; }
+  .vv .iv .vv-history h2 { margin:0; }
+  .vv .vv-history button { flex:none; }
+}
+@media (max-width:640px) {
+  .vf-workbench.vv { --vv-pad:14px; }
+  .vv .vf-actions { gap:8px 14px; }
+  .vv .iv :is(button,select,summary) { min-height:44px; }
+  .vv .iv .iv-facts > div { grid-template-columns:minmax(0,1fr); gap:4px; }
+  .vv .iv .vv-projects button { padding:10px; gap:2px; }
+  .vv .iv .vv-control { padding:12px; }
+}
+@media (max-height:470px) {
+  .vv .vv-tabs { position:static; }
+}

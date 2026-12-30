@@ -1,0 +1,3 @@
+vivado daemon vf_api
+vivado bin vf_worker
+vivado daemon vf_history

@@ -8,7 +8,7 @@ import shutil
 from daily.backup import _census, _CONNECTION, _verified_dump
 from daily.support import HOME, ROOT, digest, docker, engine, exclusive, files, local_path, read, require, save
 from daily.workspace import reconcile_services
-from .profile import FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, MARKERS, PROFILES, for_action
+from .profile import FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, VIVADO, MARKERS, PROFILES, for_action
 from .runtime import StudyRuntime, ROLES
 
 DEFAULT = FIFO.default
@@ -81,6 +81,8 @@ def snapshot(ws):
         require(files(ws.artifacts) == inventory == files(path / "artifacts")
                 and _census(ws, fifo_studies=True) == census, "Evidence changed during backup.")
         custody = {}
+        if ws.profile == VIVADO:
+            custody["source_workspace"] = ws.state["source_workspace"]
         if ws.profile == RECOVERY:
             from .recovery_custody import backup
             custody = backup(ws, path)
@@ -113,6 +115,8 @@ def create(root, engine_id, source=None, profile=FIFO, *, rehearsal=False):
                           compute=False, release=release, snapshot=str(source) if source else None,
                           **({"mode": saved["mode"] if saved else ("rehearsal" if rehearsal else "live")}
                              if profile == GUIDED else {})), profile)
+    if profile == VIVADO:
+        ws.state.update(mode="rehearsal", source_workspace=saved["source_workspace"] if saved else key)
     if profile == RECOVERY:
         ws.state.update(mode=saved["mode"] if saved else ("drill" if rehearsal else "control"),
                         source_workspace=saved["source_workspace"] if saved else key)
@@ -156,6 +160,9 @@ def setup(ws):
                 ws.client("migrate")
         require(ws.sql("SELECT version_num FROM alembic_version") == "15edarepairjobs", "Schema needs review.")
         if not state["snapshot"]:
+            if ws.profile == VIVADO and ws.sql("SELECT to_regclass('public.vivado_studies') IS NULL") == "t":
+                ws.sql(f"SET vf.vivado_workspace = '{ws.owner}';\n"
+                       + (ws.policy / "schema-v1.sql").read_text(encoding="utf-8"))
             if ws.profile == RECOVERY and ws.sql("SELECT to_regclass('public.recovery_cases') IS NULL") == "t":
                 require(state["mode"] in ("drill", "control"), "Unknown recovery mode.")
                 ws.sql(f"SET vf.recovery_workspace = '{ws.owner}'; SET vf.recovery_mode = '{state['mode']}';\n"
@@ -167,7 +174,7 @@ def setup(ws):
                 if ws.sql(f"SELECT to_regclass('public.{ws.profile.slug}_slot') IS NULL") == "t":
                     ws.sql(f"SET vf.{ws.profile.slug}_workspace = '{ws.owner}';\n"
                            + (ws.policy / "schema-v1.sql").read_text(encoding="utf-8"))
-            else:
+            elif ws.profile != VIVADO:
                 ws.admin("seed")
         if ws.sql("SELECT count(*) FROM pg_roles WHERE rolname IN ('vf_api','vf_worker','vf_history')") == "0":
             ws.sql((ws.policy / "roles.sql").read_text(encoding="utf-8"))
@@ -181,6 +188,9 @@ def setup(ws):
                         if state["snapshot"] else ws.owner)
             require(ws.sql(f"SELECT workspace_id FROM {ws.profile.slug}_slot WHERE id=1 AND version=1") == expected,
                     "Study workspace or schema version mismatch.")
+        if ws.profile == VIVADO:
+            from .vivado_host import verify_identity
+            verify_identity(ws)
         if ws.profile == RECOVERY:
             from .recovery_custody import verify_identity
             verify_identity(ws)
@@ -209,8 +219,13 @@ def run(args):
         engine_id = engine()
         if action in {"create", "restore"}:
             require(action == "create" or args.snapshot, "Select a snapshot for restore.")
-            return setup(create(root, engine_id, local_path(args.snapshot) if action == "restore" else None,
-                                profile, rehearsal=getattr(args, "rehearsal", False)))
+            new = create(root, engine_id, local_path(args.snapshot) if action == "restore" else None,
+                         profile, rehearsal=getattr(args, "rehearsal", False))
+            try:
+                return setup(new)
+            finally:
+                if profile == VIVADO:
+                    new.stop()
         ws = select(root, profile)
         require(engine_id == ws.release["engine"], "Check Docker Desktop engine identity.")
         if action == "recover":
@@ -226,6 +241,10 @@ def run(args):
                 obj = ws.service(role)
                 roles[role] = obj["State"]["Status"] if obj else "stopped"
             details = {}
+            if profile == VIVADO:
+                from .vivado_host import capacity, discovery
+                details = dict(capacity=capacity(root), restored=bool(ws.state["snapshot"]),
+                               mode="rehearsal", native=discovery())
             if profile == FIRMWARE:
                 from .firmware import capacity
                 details = {"capacity": capacity(root), "restored": bool(ws.state["snapshot"])}
@@ -262,7 +281,7 @@ def run(args):
             release = read(profile.installed) if action == "use-installed" else ws.state.get("previous")
             require(release and release.get("profile", "fifo") == profile.slug and release["engine"] == engine_id and release["pg"] == ws.release["pg"]
                     and release["policy"] == ws.release["policy"], "Release needs a separate migration.")
-            if profile in (RISCV, FIRMWARE):
+            if profile in (RISCV, FIRMWARE, VIVADO):
                 _compatible_riscv(ws.release, release)
                 if profile == FIRMWARE:
                     from .firmware import reader_identity

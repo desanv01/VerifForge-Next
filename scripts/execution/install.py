@@ -1,7 +1,7 @@
 """Pin the runtime images separately. Installation never changes a workspace."""
 import json
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, VIVADO, PROFILES
 from daily.support import ROOT, Hold, cli, digest, files, image_id, read, require, save
 
 BROKER = "valkey/valkey:8.1.4-alpine"
@@ -10,7 +10,7 @@ BROKER = "valkey/valkey:8.1.4-alpine"
 def publish(context, release, online, profile=FIFO):
     require(profile in PROFILES, "Unsupported installation.")
     active = profile.installed
-    dockerfile = "infra/app/Dockerfile." + ("execution" if profile.adapter == "fifo" else profile.slug)
+    dockerfile = "infra/app/Dockerfile." + ("execution" if profile.adapter == "fifo" and profile != VIVADO else profile.slug)
     if profile in (RISCV, FIRMWARE):
         if profile == FIRMWARE:
             from . import firmware as producer
@@ -31,6 +31,9 @@ def publish(context, release, online, profile=FIFO):
     paths = ("src/veriforge/contracts/", "src/veriforge/rtl/", f"targets/{profile.adapter}/")
     if profile in (ARITHMETIC, AXI_LITE):
         paths += (f"src/veriforge/{profile.slug}/", f"src/veriforge/core/{profile.slug}_profile.py")
+    if profile == VIVADO:
+        paths += ("src/veriforge/vivado/", "src/veriforge/core/vivado_transport.py",
+                  "src/veriforge/core/runtime_control.py")
     if profile == FIRMWARE:
         paths += ("src/veriforge/firmware/", "targets/riscv/", "scripts/ci_firmware_acceptance.py")
     if profile in (RISCV, FIRMWARE):
@@ -58,7 +61,7 @@ def publish(context, release, online, profile=FIFO):
     if profile in (RISCV, FIRMWARE):
         release["profile"] = profile.slug
         release["versions"] = producer.inspect_install(release["image"], image_id(simulator), source)
-    if profile in (ARITHMETIC, AXI_LITE, GUIDED, RECOVERY):
+    if profile in (ARITHMETIC, AXI_LITE, GUIDED, RECOVERY, VIVADO):
         release["profile"] = profile.slug
         # Verify imports and hashed inputs in both environments before switching
         # the installation pointer. No credentials, ports or workspace mounts.
@@ -70,6 +73,10 @@ def publish(context, release, online, profile=FIFO):
             f"from veriforge.api import {profile.slug}_workbench; "
             f"from veriforge.core import {profile.slug}_runtime, {profile.slug}_evidence; "
             f"[p.preview(x) for x in p.{plans}()]; ")
+        if profile == VIVADO:
+            common = "from veriforge.core import vivado_transport; vivado_transport.bench(); "
+            app_check = (common + "from veriforge.api import vivado_workbench; "
+                         "from veriforge.core import vivado_store, vivado_runtime, vivado_worker; ")
         if profile == RECOVERY:
             common = ""
             app_check = ("from veriforge.api import recovery_workbench; "

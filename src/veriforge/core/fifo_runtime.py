@@ -46,7 +46,7 @@ def enabled():
 def _ordinary():
     # Recovery shares the simulator and session format, never this reconciler.
     try:
-        return enabled() and current().get("profile") != "recovery"
+        return enabled() and current().get("profile") not in ("recovery", "vivado")
     except RuntimeError:
         return False
 
