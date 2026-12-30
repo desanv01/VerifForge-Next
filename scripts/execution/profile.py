@@ -27,7 +27,7 @@ class Profile:
 
     @property
     def adapter(self):
-        return "fifo" if self.slug in ("guided", "recovery") else self.slug
+        return "fifo" if self.slug in ("guided", "recovery", "vivado") else self.slug
 
     @property
     def release_env(self):
@@ -35,11 +35,11 @@ class Profile:
 
     @property
     def worker(self):
-        return f"veriforge.core.{self.slug if self.slug == 'recovery' else self.adapter}_runtime"
+        return f"veriforge.core.{self.slug if self.slug in ('recovery', 'vivado') else self.adapter}_runtime"
 
     @property
     def simulator(self):
-        return f"veriforge.core.{self.adapter}_transport"
+        return f"veriforge.core.{self.slug if self.slug == 'vivado' else self.adapter}_transport"
 
 
 FIFO = Profile("fifo", "FIFO", ROOT / "infra/app/execution", "veriforge.api.execution_workbench", 18005)
@@ -55,7 +55,8 @@ FIRMWARE = Profile("firmware", "Firmware MMIO", ROOT / "infra/app/firmware",
                    "veriforge.api.firmware_workbench", 18010)
 RECOVERY = Profile("recovery", "Recovery", ROOT / "infra/app/recovery",
                    "veriforge.api.recovery_workbench", 18011)
-PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED, RISCV, FIRMWARE, RECOVERY)
+VIVADO = Profile("vivado", "Vivado", ROOT / "infra/app/vivado", "veriforge.api.vivado_workbench", 18012)
+PROFILES = (FIFO, ARITHMETIC, AXI_LITE, GUIDED, RISCV, FIRMWARE, RECOVERY, VIVADO)
 MARKERS = ("workspace.json", *(p.slug + ".json" for p in PROFILES))
 
 

@@ -48,6 +48,19 @@ def releases(monkeypatch):
     return SimpleNamespace(prior=prior, current=current, actual=actual, entries=entries, registry=registry)
 
 
+def test_reviewed_reader_covers_every_source_and_rejects_a_changed_set():
+    root = Path(__file__).resolve().parents[1]
+    paths = [root / OTHER]
+    for directory in ("daily", "execution", "guided"):
+        paths.extend((root / "scripts" / directory).rglob("*.py"))
+    files = {p.relative_to(root).as_posix(): sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+             for p in paths}
+    assert recovery._reader_matches(files)
+    for name in (READER, BACKUP, "scripts/execution/vivado_host.py"):
+        assert not recovery._reader_matches({**files, name: "0" * 64})
+    assert not recovery._reader_matches({**files, "scripts/extra.py": "b" * 64})
+
+
 def test_matching_controller_and_exact_older_reader(releases):
     recovery._verify_controller(releases.current, "enable")
     recovery.read.assert_not_called()

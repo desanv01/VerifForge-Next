@@ -39,7 +39,7 @@ def install(online=False, *, execution=False, profile=None):
     paths = PATHS + (["scripts/execution", "infra/rtl/Dockerfile"] if execution else [])
     if firmware:
         paths.append("scripts/ci_firmware_acceptance.py")
-    if execution and profile.slug in ("guided", "recovery"):
+    if execution and profile.slug in ("guided", "recovery", "vivado"):
         paths.append("scripts/guided")
     require(not git("status", "--porcelain", "--", *paths), "Commit or preserve pending installation edits first.")
     print("Preparing the installed release", head[:12], flush=True)
@@ -84,14 +84,14 @@ def install(online=False, *, execution=False, profile=None):
                        fifo_sha256=fifo.FIFO_SHA256,
                        policy=files(context / "infra/app/daily"),
                        compose=digest((ROOT / "compose.daily.yaml").read_bytes()))
-        if execution and profile.slug == "recovery":
+        if execution and profile.slug in ("recovery", "vivado"):
             from execution.recovery_decisions import controller_inputs
             payload = git("-c", "core.autocrlf=false", "archive", head,
                           "scripts/veriforge.py", "scripts/daily", "scripts/execution", "scripts/guided")
             with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
                 release["controller"] = {i.name: digest(archive.extractfile(i).read().replace(b"\r\n", b"\n"))
                                          for i in archive if i.isfile() and i.name.endswith(".py")}
-            require(controller_inputs() == release["controller"], "Check recovery launcher sources.")
+            require(controller_inputs() == release["controller"], "Check installed study launcher sources.")
         if execution:
             from execution.install import publish
             return publish(context, release, online, profile)

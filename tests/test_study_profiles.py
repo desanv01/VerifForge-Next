@@ -12,8 +12,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from scripts import veriforge as launcher
-    from execution import workspace
-    from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, MARKERS, PROFILES, for_action
+    from execution import workspace, vivado_host
+    from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, VIVADO, MARKERS, PROFILES, for_action
     from execution.runtime import StudyRuntime
 finally:
     sys.path.remove(str(Path(__file__).resolve().parents[1]))
@@ -32,7 +32,7 @@ def test_workspace_menu_and_default(profile):
 
 
 def test_explicit_top_level_profile_selection():
-    assert launcher.STUDY_MENU == {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED, "i": RISCV, "m": FIRMWARE}
+    assert launcher.STUDY_MENU == {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED, "i": RISCV, "m": FIRMWARE, "d": VIVADO}
     assert for_action("riscv-restore") == RISCV
     assert for_action("axi_lite-restore") == AXI_LITE
     with pytest.raises(ValueError):
@@ -132,3 +132,17 @@ def test_sealed_ledger_preserves_unpublished_bytes_outside_snapshots(tmp_path):
         assert state["publications"]["damaged"] == [export]
         assert state["publications"]["missing"] == [published]
         assert (root / published / "result.json").is_file()
+
+
+def test_query_summary_can_only_add_a_hold(tmp_path, monkeypatch):
+    monkeypatch.setattr(vivado_host, "VIVADO", SimpleNamespace(storage=tmp_path))
+    folder = tmp_path / "Reviews"
+    folder.mkdir()
+    assert vivado_host._query_status() == "unverified"
+    for outcome in ("held", "completed"):
+        raw = json.dumps(dict(outcome=outcome, reason="descendant_path", receipt="e"*64)).encode()
+        (folder / "query.json").write_bytes(raw)
+        (folder / "query.sha256").write_text(hashlib.sha256(raw).hexdigest(), encoding="ascii")
+        assert vivado_host._query_status() == ("held_image" if outcome == "held" else "unverified")
+        (folder / "query.json").write_bytes(raw + b" ")
+        assert vivado_host._query_status() == "unverified"

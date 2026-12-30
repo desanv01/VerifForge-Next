@@ -44,3 +44,6 @@ scripts/ci_recovery.sh text eol=lf
 infra/app/riscv/** text eol=lf
 infra/app/firmware/** text eol=lf
 infra/app/recovery/** text eol=lf
+infra/app/vivado/** text eol=lf
+scripts/ci_vivado.sh text eol=lf
+src/veriforge/vivado/functional.py text eol=lf

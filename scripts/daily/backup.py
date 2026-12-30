@@ -124,9 +124,12 @@ def _census(ws, *, fifo_studies=False):
                 (SELECT count(*)=34 FROM pg_class WHERE relnamespace='public'::regnamespace
                     AND relkind IN ('r','p','f')) AND""")
         family = getattr(getattr(ws, "profile", None), "slug", None)
-        if family in ("riscv", "firmware", "recovery"):
+        if family in ("riscv", "firmware", "recovery", "vivado"):
             tables = _TABLES + {"riscv": _RISCV_TABLES, "firmware": _FIRMWARE_TABLES,
-                                "recovery": ["recovery_cases", "recovery_events"]}[family]
+                                "recovery": ["recovery_cases", "recovery_events"],
+                                "vivado": ["vivado_studies", "vivado_grants", "vivado_attempts",
+                                           "vivado_events", "vivado_requests", "vivado_decisions",
+                                           "vivado_files"]}[family]
             sql = sql.replace(_ROWS, _rows(tables)).replace("'sealed',", f"""'sealed',
                 (SELECT count(*)={len(tables)} FROM pg_class WHERE relnamespace='public'::regnamespace
                     AND relkind IN ('r','p','f')) AND""")

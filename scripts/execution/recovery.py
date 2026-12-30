@@ -235,12 +235,41 @@ def _run(ws, op):
     return dict(state=result["state"], expires_at=result["expires_at"], case_id=result["id"])
 
 
+_REVIEWED_READER = "6937ac2dc29f727427c177d90ba20e6d93800be915ac81e000ad4375ce742e82"
+
+
+def _reader_matches(actual):
+    # The sole normalized field is the reader's own pin. Every other byte and
+    # the complete path set are bound, including this verifier and its callers.
+    # controller_inputs has already checked the local paths on the operational host.
+    # Only read this module here, never a manifest-supplied path.
+    source = Path(__file__).resolve(strict=True).read_bytes().replace(b"\r\n", b"\n")
+    path = "scripts/execution/recovery.py"
+    if (actual.get(path) != digest(source) or source.count(_REVIEWED_READER.encode()) != 1):
+        return False
+    normalized = dict(actual)
+    normalized[path] = digest(source.replace(_REVIEWED_READER.encode(), b"0" * 64))
+    return digest(json.dumps(normalized, sort_keys=True).encode()) == _REVIEWED_READER
+
+
 def _verify_controller(release, op):
     """Keep old evidence bound to its producing release. Never upgrade its execution grant."""
     actual = decisions.controller_inputs()
     if release["controller"] == actual:
         return
     prior = release["controller"]
+    if op in ("history", "restore") and release["profile"] == "recovery" and _reader_matches(actual):
+        registered = read(RECOVERY.installed)
+        head = "640eacecf2402e2b5a6b4e8e3ede4dd075b26409"
+        require(registered["head"] == head
+                and registered == read(RECOVERY.storage / "Installations" / (head + ".json"))
+                and digest(json.dumps(registered["controller"], sort_keys=True).encode())
+                == "2620d73a3e2751c2e9837dafedf52fd1d21c44cef75b48550bd81b234dea444b",
+                "Check the registered read-only recovery release.")
+        if release == registered:
+            return
+        # Apply the existing exact two-file compatibility check to the older producer.
+        actual = registered["controller"]
     require(op in ("history", "restore") and release["profile"] == "recovery"
             and release["head"] == "78fc8adadc3fdd8ac2c48dbd0f84495b7086b02f"
             and digest(json.dumps(prior, sort_keys=True).encode())

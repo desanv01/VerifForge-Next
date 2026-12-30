@@ -5,7 +5,7 @@ import secrets
 import time
 from urllib.request import build_opener, ProxyHandler
 
-from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, PROFILES
+from .profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, VIVADO, PROFILES
 from daily.runtime import Runtime, OP, OWNER, NoRedirect, choose_port
 from daily.support import ROOT, Hold, cli, digest, files, image_id, local_path, read, require, save
 
@@ -35,6 +35,8 @@ class StudyRuntime(Runtime):
         if profile == GUIDED:
             require(state.get("mode") in {"live", "rehearsal"}, "Unknown Guided disclosure mode.")
         self.count = COUNT
+        if profile == VIVADO:
+            self.count = "SELECT count(*) FROM vivado_attempts WHERE status IN ('queued','running','cancelling')"
         if profile in (RISCV, FIRMWARE):
             self.count = f"SELECT count(*) FROM {profile.slug}_jobs WHERE status IN ('queued','running','cancelling')"
         if profile == GUIDED:
@@ -50,6 +52,10 @@ class StudyRuntime(Runtime):
         self.artifacts = self.root / "artifacts"
 
     def verify_install(self, compute=False):
+        if self.profile == VIVADO and compute:
+            from .recovery_decisions import controller_inputs
+            require(controller_inputs() == self.release.get("controller"),
+                    "Install the matching Vivado controller before enabling a rehearsal.")
         for key in ("image", "pg") + (("scheduler", "simulator") if compute else ()):
             require(image_id(self.release[key]) == self.release[key], f"Restore the pinned {key} image.")
         require(digest((ROOT / "compose.daily.yaml").read_bytes()) == self.release["compose"]
@@ -206,6 +212,8 @@ class StudyRuntime(Runtime):
         raise Hold("Study Workbench unavailable. Stop and check the installed release.")
 
     def open(self, compute=False):
+        if self.profile == VIVADO:
+            require(not (compute and self.state.get("snapshot")), "Vivado restores are history only.")
         if self.profile == RECOVERY:
             require(not (compute and self.state.get("snapshot")), "Recovery restores are history only.")
         require(self.state["phase"] == "ready", "Complete study setup first.")
@@ -231,7 +239,11 @@ class StudyRuntime(Runtime):
                 from .riscv import capacity
                 available = capacity()
             require(not compute or not available["reason"], available["reason"] or "Check study resources.")
-        settle = self.profile in (RISCV, FIRMWARE) and not self.state["services"]
+        if self.profile == VIVADO:
+            from .vivado_host import capacity
+            available = capacity(self.root)
+            require(not compute or not available["reason"], available["reason"] or "Check rehearsal capacity.")
+        settle = self.profile in (RISCV, FIRMWARE, VIVADO) and not self.state["services"]
         try:
             return self._open_session(compute, available)
         except Exception:
@@ -261,6 +273,12 @@ class StudyRuntime(Runtime):
                            source_workspace=self.state.get("source_workspace", self.owner),
                            restored=bool(self.state["snapshot"]), versions=self.release["versions"],
                            capacity=capacity(self.root))
+        if self.profile == VIVADO:
+            from .vivado_host import discovery
+            session.update(profile="vivado", mode="rehearsal", app_head=self.release["head"],
+                           source_workspace=self.state["source_workspace"], capacity=available,
+                           restored=bool(self.state["snapshot"]), versions=self.release["versions"],
+                           discovery=discovery())
         path = self.control / "session.json"
         (self.control / "drain").unlink(missing_ok=True)
         save(path, session)
@@ -296,6 +314,9 @@ class StudyRuntime(Runtime):
     def seal(self):
         if self.profile == RECOVERY:
             from .recovery_custody import seal
+            return seal(self)
+        if self.profile == VIVADO:
+            from .vivado_host import seal
             return seal(self)
         guided = self.profile == GUIDED
         self.sql(SEAL + (" ALTER ROLE vf_guided NOLOGIN;" if guided else ""))
@@ -366,7 +387,7 @@ class StudyRuntime(Runtime):
                 self.ensure_db()
                 self.seal()
         except Exception:
-            if self.profile == FIRMWARE:
+            if self.profile in (FIRMWARE, VIVADO):
                 # Writers are gone. Keep the error and the evidence, but never
                 # strand PostgreSQL when the cold schema check rejects a release.
                 self.persist(compute=False)

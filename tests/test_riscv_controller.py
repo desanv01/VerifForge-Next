@@ -118,4 +118,4 @@ def test_successor_ci_selects_and_requires_real_cases():
         assert scope["classify"]([name])["riscv"]
     assert not scope["classify"](["docs/project/RISCV_STUDIES.md"])["riscv"]
     assert "uses: ./.github/workflows/riscv-acceptance.yml" in ci
-    assert "guided, riscv, recovery]" in ci and "'guided', 'riscv', 'recovery')" in ci
+    assert "guided, riscv, recovery, vivado]" in ci and "'guided', 'riscv', 'recovery', 'vivado')" in ci

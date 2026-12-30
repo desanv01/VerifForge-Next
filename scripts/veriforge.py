@@ -9,7 +9,7 @@ import time
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, PROFILES, for_action
+from execution.profile import ARITHMETIC, AXI_LITE, FIFO, GUIDED, RISCV, FIRMWARE, RECOVERY, VIVADO, PROFILES, for_action
 from daily.install import install
 from daily.support import HOME, ROOT, Hold, digest, engine, exclusive, local_path, read, require, save
 from daily.workspace import DEFAULT, finish_setup, perform, register, remember_workspace, select
@@ -25,7 +25,7 @@ STUDY_ACTIONS = RECOVERY_ACTIONS + tuple(profile.slug + "-" + name for profile i
     "install", "create", "history", "enable", "restart-api", "status", "stop", "cancel-stop",
     "backup", "restore", "recover", "use-installed", "rollback")) + ("guided-provider",)
 
-STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED, "i": RISCV, "m": FIRMWARE}
+STUDY_MENU = {"a": ARITHMETIC, "f": FIFO, "x": AXI_LITE, "g": GUIDED, "i": RISCV, "m": FIRMWARE, "d": VIVADO}
 
 
 def audit(ws, action, outcome, start):
@@ -154,7 +154,11 @@ def study_menu(args, profile):
     item.workspace = profile.default
     while True:
         print(f"\n{profile.label} studies   |  ", item.workspace)
-        print(" 1  Open history only     2  Enable real runs     3  Status")
+        if profile == VIVADO:
+            print(" 1  Open history only     2  Enable public rehearsal     3  Status")
+            print("    Verilator runs a public reset control. Vendor reports are synthetic.")
+        else:
+            print(" 1  Open history only     2  Enable real runs     3  Status")
         print(" 4  Stop when idle        5  Cancel and stop      6  Backup")
         print(" 7  Install release          8  Create workspace     9  Choose folder")
         print(" T  Restore to new folder K  Roll back after backup")
@@ -177,7 +181,9 @@ def study_menu(args, profile):
             continue
         item.rehearsal = (action == "create" and profile == GUIDED and
                           input("Create an offline rehearsal workspace only? [y/N] ").lower() == "y")
-        if action == "enable" and input(f"Allow this local session to run {profile.label} simulations and exports? [y/N] ").lower() != "y":
+        prompt = ("Enable the public Verilator rehearsal and local exports only? [y/N] " if profile == VIVADO
+                  else f"Allow this local session to run {profile.label} simulations and exports? [y/N] ")
+        if action == "enable" and input(prompt).lower() != "y":
             continue
         if action == "install":
             item.online = profile not in (RISCV, FIRMWARE) and input(
@@ -216,6 +222,7 @@ def menu(args):
         print(" F  FIFO studies   |   New investigations, replay and saved evidence")
         print(" H  Preservation        |   Historical archive and rehearsals")
         print(" C  Controlled recovery |   Isolated FIFO worker and history")
+        print(" D  Vivado studies      |   Artix-7 review and public reset rehearsal")
         option = input("Choose an action (Enter to open): ").strip().lower() or "1"
         if option == "q":
             return 0
