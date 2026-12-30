@@ -1,6 +1,27 @@
 # Controlled recovery on Windows
 
-This acceptance contract covers one disposable FIFO worker loss, after a verified simulation and before the result transaction. It excludes previous workspaces, the historical archive, provider calls, broker coexistence and host or compiler interruption. The existence of this guide alone establishes no execution result.
+This acceptance contract covers one disposable FIFO worker loss, after a verified simulation and before the result transaction. It excludes previous workspaces, the historical archive, provider calls, broker coexistence and host or compiler interruption.
+
+## Windows acceptance on 30 December 2026
+
+The operator approved one interruption, one reconciliation and one replacement separately. [Issue #3](https://github.com/desanv01/VerifForge-Next/issues/3) tracks the installed results. The [Linux control](https://github.com/desanv01/VerifForge-Next/actions/runs/52549086943) exercises an uninterrupted job. The Windows run supplies the worker-loss evidence.
+
+| Stage | Verified result |
+| --- | --- |
+| Control | On release `78fc8ad`, the independent checker found the first empty-flag mismatch at cycle 14 of 18 samples. Expected 1, observed 0. |
+| Interruption | The controller interrupted one disposable worker after checking and before publication. Two live samples showed an advancing heartbeat. The controller verified the worker identity again and correlated signal 9 with exit 137. The job had no accepted result. |
+| Reconciliation | After more than 300 seconds without a heartbeat, the controller rotated the lease once and rejected stale claim, heartbeat and finalization attempts. All 14 unpublished files moved to private quarantine with their original digests. |
+| Replacement | A readiness timeout left the case unchanged. After fresh checks one new campaign reproduced the control trace and failure signature. The drill has exactly one publication. The original remains interrupted without a verdict. |
+| Reopen | SQL, waveform, filesystem, HTTP and Chromium checks agreed. The sealed report, six downloadable artifacts, CSV and eight-member ZIP matched across history and a separate read-only restore. |
+| Rollback | A different read-only database restored the pre-run snapshot. All 29 table digests matched that baseline. It had no attempts or exports. All owned services stopped. |
+
+A verified recovery preserves the design finding. The FIFO defect is still present. This exercise does not establish recovery after loss of a broker, database, host or provider.
+
+### Reading the earlier release
+
+Install the reviewed reader from [PR #106](https://github.com/desanv01/VerifForge-Next/pull/106) with **7**. Use **1** to inspect history or **6** to restore the registered snapshot to a fresh folder. Keep the original installation and snapshot. The compatibility check binds the exact earlier controller to the registered reader and restricts the change to the two reviewed controller files. New execution requires its own matching release and control.
+
+The first restore stopped on a PostgreSQL 16 formatting difference in the partial unique index `recovery_one_publication`. The reader verifies the raw schema fingerprint before recognizing exactly two equivalent renderings of that predicate. A changed column, literal, key order or predicate still fails. The accepted copy matched all 648 logical definitions, all 29 table digests, 39 files and nine HTTP downloads. A refused copy stays outside the Workbench. Keep it separate for diagnosis.
 
 ## What must be independently observable
 
@@ -23,7 +44,7 @@ Only the local host controller may exercise these actions. A paired browser cann
 
 ## Using the installed application
 
-Start the Windows launcher and choose **C · Controlled recovery**. Use one dedicated local folder per study under the displayed Recovery studies directory. The controller refuses older workspaces, existing destination folders, inherited execution authorization and network installation. Choose **7** to install the reviewed offline release. A missing cached image or an unknown Docker Desktop engine is a hold.
+Start the Windows launcher and choose **C · Controlled recovery**. Use one dedicated local folder per study under the displayed Recovery studies directory. The controller refuses unrelated profiles, existing destination folders, inherited execution authorization and network installation. Choose **7** to install the reviewed offline release. A missing cached image or an unknown Docker Desktop engine is a hold.
 
 1. Choose **8** for a fresh control and **2** to enable its five roles. Pair the loopback Workbench using the launcher code. Review the 18-cycle input, pinned sources and environment, then confirm **Run control** once. The run should complete with one checked FIFO empty-flag mismatch at cycle 14. Use **S** to seal the report. Inspect the trace and downloads before using **4** to stop. Reopen with **1** for read-only evidence.
 2. Choose **9** for a different new drill. The controller requires the stopped control and captures a verified cold baseline. Enable, pair, then confirm **Queue original** to store the held request. It has no broker delivery yet. **3** inspects the live target, including the exact worker, queue, generation, lease fingerprint, planned job and current resources. Check all five roles and the empty evidence slot.
